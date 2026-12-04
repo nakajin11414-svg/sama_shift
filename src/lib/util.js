@@ -177,10 +177,15 @@ const officeShort = (r) => {
   const w = officeWorkParts(r);
   return OFFICE.short + (officeSpan(r)?.short || "") + (w.length ? "+" + w.map((p) => PARTS[p].short).join("").replace("ラデ", "通") : "");
 };
+// 時間指定の「仕込み開始から」「ランチ開始から」「ディナー開始から」（parts に "from_prep" などを入れる）
+// 始業はその枠の開始時刻。表示は「仕-13」「ラ-18」のようにする
+export const FROM_MARK = (p) => `from_${p}`;
+export const isFromMark = (x) => typeof x === "string" && x.startsWith("from_");
+export const customFrom = (r) => (r?.type === "custom" ? PART_KEYS.find((p) => (r.parts || []).includes(FROM_MARK(p))) || null : null);
 export const slotText = (r) =>
-  r.type === "off" ? OFF_WISH.label : r.type === "office" ? officeText(r) : r.type === "custom" ? `${hhmm(r.start_time)}〜${hhmm(r.end_time)}` : ordered(r).map((p) => PARTS[p].label).join("＋").replace("ランチ＋ディナー", "通し") || "？";
+  r.type === "off" ? OFF_WISH.label : r.type === "office" ? officeText(r) : r.type === "custom" ? `${customFrom(r) ? `${PARTS[customFrom(r)].label}開始` : hhmm(r.start_time)}〜${hhmm(r.end_time)}` : ordered(r).map((p) => PARTS[p].label).join("＋").replace("ランチ＋ディナー", "通し") || "？";
 export const slotShort = (r) =>
-  r.type === "off" ? OFF_WISH.short : r.type === "office" ? officeShort(r) : r.type === "custom" ? `${hhmm(r.start_time).slice(0, 2)}-${hhmm(r.end_time).slice(0, 2)}` : ordered(r).map((p) => PARTS[p].short).join("").replace("ラデ", "通") || "？";
+  r.type === "off" ? OFF_WISH.short : r.type === "office" ? officeShort(r) : r.type === "custom" ? `${customFrom(r) ? PARTS[customFrom(r)].short : hhmm(r.start_time).slice(0, 2)}-${hhmm(r.end_time).slice(0, 2)}` : ordered(r).map((p) => PARTS[p].short).join("").replace("ラデ", "通") || "？";
 export const slotStyle = (r) => {
   if (r.type === "off") return OFF_WISH;
   if (r.type === "office") return OFFICE;
@@ -195,7 +200,10 @@ const toT = (h) => `${pad(Math.floor(h))}:${pad(Math.round((h % 1) * 60))}`;
 
 // 枠の組み合わせから標準の始業・終業（実働時間の初期値）
 export function defaultTimes(req, windows = DEFAULT_WINDOWS) {
-  if (req.type === "custom") return { start: hhmm(req.start_time), end: hhmm(req.end_time) };
+  if (req.type === "custom") {
+    const f = customFrom(req); // 「○○開始から」は店舗の枠の開始に合わせる
+    return { start: f ? toT((windows[f] || DEFAULT_WINDOWS[f])[0]) : hhmm(req.start_time), end: hhmm(req.end_time) };
+  }
   const ps = partsOf(req, windows);
   if (!ps.length) return { start: "10:00", end: "15:00" };
   const w = ps.map((p) => windows[p] || DEFAULT_WINDOWS[p]);
@@ -226,7 +234,7 @@ export function autoWork(req, H, windows = DEFAULT_WINDOWS, own = null) {
   } else if (req.type === "custom") {
     // 「ランチ終業」「ディナー終業」で入れた希望は、その日の実際の終業に合わせる
     const e = toHour(req.end_time);
-    start = hhmm(req.start_time);
+    start = customFrom(req) ? toT(win(customFrom(req))[0]) : hhmm(req.start_time); // 「○○開始から」は枠の開始に合わせる
     end = e === win("lunch")[1] ? endOf("lunch") : e === win("dinner")[1] ? endOf("dinner") : hhmm(req.end_time);
   } else {
     if (!ps.length) return null;

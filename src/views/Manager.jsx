@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, notifyResult, usePayPeriodData } from "../lib/data.js";
-import { WD, PARTS, PART_KEYS, STATUS, CHANGE_STATUS, OFFICE, OFFICE_SPANS, officeSpan, officeParts, officeWorkParts, OFF_WISH, canOffice, isPartTime, TYPE, SKILLS, POSITIONS, skillShort, NAVY, LINE, RED, CLOSED_BG, fmt, pad, holidayName, skillShortage, DEFAULT_RULE, DEFAULT_WINDOWS, slotText, slotShort, slotStyle, dayColor, defaultDayHours, autoWork, BREAK_END, workHours, fmtHours, hhmm, hourLabel, payPeriodOfMonth, shiftPayPeriod, periodDays } from "../lib/util.js";
+import { WD, PARTS, PART_KEYS, STATUS, CHANGE_STATUS, OFFICE, OFFICE_SPANS, officeSpan, officeParts, officeWorkParts, OFF_WISH, canOffice, isPartTime, TYPE, SKILLS, POSITIONS, skillShort, NAVY, LINE, RED, CLOSED_BG, fmt, pad, holidayName, skillShortage, DEFAULT_RULE, DEFAULT_WINDOWS, slotText, slotShort, slotStyle, customFrom, FROM_MARK, dayColor, defaultDayHours, autoWork, BREAK_END, workHours, fmtHours, hhmm, hourLabel, payPeriodOfMonth, shiftPayPeriod, periodDays } from "../lib/util.js";
 import { Btn, Card, Tag, Gauge, DualScroll } from "../ui.jsx";
 import { PrintButton } from "./Print.jsx";
 
@@ -203,6 +203,8 @@ function SlotEditor({ r, windows, office, onSave, onDone }) {
   const initStart = base.type === "custom" ? toMin(hhmm(base.start_time)) : segments[0][0];
   const [start, setStart] = useState(initStart);
   const [end, setEnd] = useState(base.type === "custom" ? toMin(hhmm(base.end_time)) : segOf(initStart)[1]);
+  // 「仕込み開始から」などで選んだ枠（null なら時刻で指定）
+  const [from, setFrom] = useState(() => customFrom(base));
   const [busy, setBusy] = useState(false);
   // 事務の時間帯（通し・ランチ・ディナー）
   const [span, setSpan] = useState(() => (base.type === "office" && officeSpan(base)?.key) || "full");
@@ -213,12 +215,19 @@ function SlotEditor({ r, windows, office, onSave, onDone }) {
   const startOpts = segments.flatMap((seg) => points(seg).filter((m) => m < seg[1]));
   const endOpts = points(segOf(start)).filter((m) => m > start);
   const changeStart = (m) => { setStart(m); if (end <= m || end > segOf(m)[1]) setEnd(segOf(m)[1]); };
+  // 「○○開始から」は、その枠の開始時刻が選べる範囲にあるときだけ出す
+  const winStart = (p) => (windows[p] || DEFAULT_WINDOWS[p])[0] * 60;
+  const fromOpts = PART_KEYS.filter((p) => startOpts.includes(winStart(p)));
+  const pickStart = (v) => {
+    if (v.startsWith("from:")) { const p = v.slice(5); setFrom(p); changeStart(winStart(p)); }
+    else { setFrom(null); changeStart(Number(v)); }
+  };
 
   const save = async () => {
     if (mode === "parts" && !parts.size) return alert("枠を1つ以上選んでください");
     const slot = mode === "parts" ? { type: "parts", parts: PART_KEYS.filter((p) => parts.has(p)), start_time: null, end_time: null }
       : mode === "office" ? { type: "office", parts: officeParts(span, [...work].filter((p) => workChoices.includes(p))), start_time: null, end_time: null }
-      : { type: "custom", parts: [], start_time: fromMin(start), end_time: fromMin(end) };
+      : { type: "custom", parts: from ? [FROM_MARK(from)] : [], start_time: fromMin(start), end_time: fromMin(end) };
     setBusy(true);
     try { await (onSave ? onSave(slot) : api.approveAs(r, slot)); onDone(); } finally { setBusy(false); }
   };
@@ -251,7 +260,10 @@ function SlotEditor({ r, windows, office, onSave, onDone }) {
       {mode === "parts" && parts.size > 1 && <span className="opacity-60">→ {slotText({ type: "parts", parts: [...parts] })}</span>}
       {mode === "custom" && (
         <span className="flex items-center gap-1">
-          <select value={start} onChange={(e) => changeStart(Number(e.target.value))} className={sel}>{startOpts.map((m) => <option key={m} value={m}>{fromMin(m)}</option>)}</select>〜
+          <select value={from ? `from:${from}` : start} onChange={(e) => pickStart(e.target.value)} className={sel}>
+            {fromOpts.map((p) => <option key={p} value={`from:${p}`}>{PARTS[p].label}開始から（{fromMin(winStart(p))}）</option>)}
+            {startOpts.map((m) => <option key={m} value={m}>{fromMin(m)}</option>)}
+          </select>〜
           <select value={end} onChange={(e) => setEnd(Number(e.target.value))} className={sel}>{endOpts.map((m) => <option key={m} value={m}>{fromMin(m)}</option>)}</select>
         </span>
       )}
