@@ -146,7 +146,9 @@ Deno.serve(async (req) => {
         ? body.lines.slice(0, 31).map((l: unknown) => String(l).slice(0, 80))
         : rec.map((d) => fmtDate(d.date));
       storeId = body.store_id;
-      text = `【募集】${sName} で人が足りない日があります。入れる人は希望を出してください（締切後でも入力できます）。\n${lines.join("\n")}`;
+      text = `【募集】${sName} で人が足りない日があります。\n${lines.join("\n")}`;
+      // 日程の下にお願いの一文（この後に続く URL を案内するので、URL があるときだけ）
+      if (APP_URL) text += `\n\n以下のURLから入れますのでご協力お願いします！`;
     } else if (kind === "announcement") {
       if (!body.announcement_id) return json({ error: "announcement_id が必要です" }, 400);
       const { data: a, error } = await admin.from("announcements").select("id, title, body, store_id, attachments").eq("id", body.announcement_id).maybeSingle();
