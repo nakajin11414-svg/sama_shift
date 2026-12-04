@@ -220,8 +220,13 @@ const customText = (r) => {
   const { before, after } = customSides(r);
   return [...before.map((p) => PARTS[p].label), t, ...after.map((p) => PARTS[p].label)].join("＋");
 };
+// 短い表示の時刻: "17:00" → "17"、"17:30" → "17半"（30分以外の端数は "17:15" のまま）
+const shortTime = (t) => {
+  const s = hhmm(t), m = s.slice(3, 5);
+  return s.slice(0, 2) + (m === "00" || !m ? "" : m === "30" ? "半" : `:${m}`);
+};
 const customShort = (r) => {
-  const t = `${customFrom(r) ? PARTS[customFrom(r)].short : hhmm(r.start_time).slice(0, 2)}-${hhmm(r.end_time).slice(0, 2)}`;
+  const t = `${customFrom(r) ? PARTS[customFrom(r)].short : shortTime(r.start_time)}-${shortTime(r.end_time)}`;
   const { before, after } = customSides(r);
   const sh = (ps) => ps.map((p) => PARTS[p].short).join("");
   return [before.length ? sh(before) : null, t, after.length ? sh(after) : null].filter(Boolean).join("＋");
