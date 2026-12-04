@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../lib/data.js";
-import { WD, PARTS, PART_KEYS, CUSTOM, OFF_WISH, canOffice, CHANGE_STATUS, NAVY, LINE, RED, CLOSED_BG, slotShort, slotText, slotStyle, dayColor, hourLabel } from "../lib/util.js";
+import { WD, PARTS, PART_KEYS, CUSTOM, OFF_WISH, canOffice, CHANGE_STATUS, NAVY, LINE, RED, CLOSED_BG, slotShort, shortHasStore, slotText, slotStyle, dayColor, hourLabel } from "../lib/util.js";
 import { Btn, Card, Tag } from "../ui.jsx";
 
 const HOURS = Array.from({ length: 29 }, (_, i) => 8 + i / 2); // 8〜22時、30分刻み
@@ -104,7 +104,8 @@ export default function StaffView({ data, days, profile }) {
       // 管理者の代理入力は出勤として確定。休み希望は出勤ではないので未定のまま
       const status = type === "off" ? (isManager ? "pending" : undefined) : isManager ? "approved" : undefined;
       if (type) {
-        await api.upsertRequests(me.id, data.store.id, open, type, chosenParts(), hh(start), hh(endFor(end)), status);
+        // 時間指定のときは枠を付けない（枠の選択が残っていても入れない）
+        await api.upsertRequests(me.id, data.store.id, open, type, type === "parts" ? chosenParts() : [], hh(start), hh(endFor(end)), status);
         // 募集中の日に出勤の希望を入れたら、管理者にLINEで知らせる（スタッフ本人が入れたときだけ）
         const rec = open.filter((k) => data.isRecruit(k));
         if (!isManager && type !== "off" && rec.length) api.notifyManagers({ kind: "recruit_wish", store_id: data.store.id, dates: rec });
@@ -196,7 +197,7 @@ export default function StaffView({ data, days, profile }) {
               {!r && ot.map((x) => (
                 <span key={x.id} className="mt-auto text-xs px-1 rounded self-start truncate max-w-full" title={`${data.storeName(x.store_id)}: ${slotText(x)}`}
                   style={{ background: "#fff", color: slotStyle(x).fg, border: `1px dotted ${slotStyle(x).fg}` }}>
-                  {data.storeName(x.store_id).slice(0, 1)}{slotShort(x)}{st(x) === "approved" && x.type !== "off" && <span className="ml-0.5">✓</span>}
+                  {shortHasStore(x) ? "" : data.storeName(x.store_id).slice(0, 1)}{slotShort(x)}{st(x) === "approved" && x.type !== "off" && <span className="ml-0.5">✓</span>}
                 </span>
               ))}
               {r && ot.length > 0 && <span className="text-xs opacity-60 truncate" title={ot.map((x) => `${data.storeName(x.store_id)}: ${slotText(x)}`).join("、")}>他店{ot.some((x) => st(x) === "approved") ? "✓" : ""}</span>}

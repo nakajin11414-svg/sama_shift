@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { WD, PARTS, PART_KEYS, LINE, slotShort } from "../lib/util.js";
+import { WD, PARTS, PART_KEYS, LINE, slotShort, shortHasStore } from "../lib/util.js";
 import { Btn } from "../ui.jsx";
 
 // 月全体のシフトを店舗ごとに印刷する（A4横・1店舗1ページ）
@@ -54,7 +54,7 @@ function PrintSheet({ D, days, mk, kind }) {
     const r = rowOf(s, d.k);
     if (!r) return "";
     const own = r.store_id === D.store.id;
-    const base = (own ? "" : `(${D.storeName(r.store_id).slice(0, 1)})`) + slotShort(r);
+    const base = (own || shortHasStore(r) ? "" : `(${D.storeName(r.store_id).slice(0, 1)})`) + slotShort(r);
     if (!wish || r.type === "off") return base;
     return base + (r.status === "approved" ? "○" : r.status === "rejected" ? "×" : "");
   };

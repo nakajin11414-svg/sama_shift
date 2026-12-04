@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabase.js";
-import { autoWork, covers, isFromMark, dkey, holidayName, mkey, monthDays, DEFAULT_RULE, DEFAULT_WINDOWS, DEFAULT_PAY } from "./util.js";
+import { autoWork, covers, isFromMark, setStoreNames, PART_KEYS, dkey, holidayName, mkey, monthDays, DEFAULT_RULE, DEFAULT_WINDOWS, DEFAULT_PAY } from "./util.js";
 
 // 給与期間（2か月にまたがる）の実働用データ。全店舗の承認済みシフトと実働、日ごとの実働入力、締め確定を読む
 //   period = payPeriodFor などの戻り値（null なら読まない）
@@ -124,6 +124,7 @@ export function useShiftData(ym, storeId) {
 
   const view = useMemo(() => {
     if (!raw) return null;
+    setStoreNames(raw.stores); // 事務＋出勤の表示（事ラ＋千デ など）で店舗名を使う
     const store = raw.stores.find((s) => s.id === storeId) || raw.stores[0];
     if (!store) return { ...raw, store: null };
     const membership = {}; // staff_id -> Set(store_id)
@@ -245,8 +246,9 @@ export const api = {
   async upsertRequests(staffId, storeId, dates, type, parts, start, end, status) {
     const rows = dates.map((date) => ({
       staff_id: staffId, store_id: storeId, date, type,
-      // 枠・事務はそのまま（事務は時間帯 office_* と一緒に出勤する枠を含む）。時間指定は「○○開始から」の印だけ残す
-      parts: type === "parts" || type === "office" ? parts || [] : type === "custom" ? (parts || []).filter(isFromMark) : [],
+      // 枠・事務はそのまま（事務は時間帯 office_* と一緒に出勤する枠を含む）
+      // 時間指定は「○○開始から」の印と、一緒に入れた枠（例: ランチ＋19時〜ディナー終わり）だけ残す
+      parts: type === "parts" || type === "office" ? parts || [] : type === "custom" ? (parts || []).filter((p) => isFromMark(p) || PART_KEYS.includes(p)) : [],
       start_time: type === "custom" ? start : null,
       end_time: type === "custom" ? end : null,
       desired: null, // 入れ直したら元の希望の記録は消す

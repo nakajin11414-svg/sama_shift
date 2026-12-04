@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, notifyResult, usePayPeriodData } from "../lib/data.js";
-import { WD, PARTS, PART_KEYS, STATUS, CHANGE_STATUS, OFFICE, OFFICE_SPANS, officeSpan, officeParts, officeWorkParts, OFF_WISH, canOffice, isPartTime, TYPE, SKILLS, POSITIONS, skillShort, NAVY, LINE, RED, CLOSED_BG, fmt, pad, holidayName, skillShortage, DEFAULT_RULE, DEFAULT_WINDOWS, slotText, slotShort, slotStyle, customFrom, FROM_MARK, dayColor, defaultDayHours, autoWork, BREAK_END, workHours, fmtHours, hhmm, hourLabel, payPeriodOfMonth, shiftPayPeriod, periodDays } from "../lib/util.js";
+import { WD, PARTS, PART_KEYS, STATUS, CHANGE_STATUS, OFFICE, OFFICE_SPANS, officeSpan, officeParts, officeWorkParts, OFF_WISH, canOffice, isPartTime, TYPE, SKILLS, POSITIONS, skillShort, NAVY, LINE, RED, CLOSED_BG, fmt, pad, holidayName, skillShortage, DEFAULT_RULE, DEFAULT_WINDOWS, slotText, slotShort, slotStyle, shortHasStore, customFrom, customParts, FROM_MARK, dayColor, defaultDayHours, autoWork, BREAK_END, workHours, fmtHours, hhmm, hourLabel, payPeriodOfMonth, shiftPayPeriod, periodDays } from "../lib/util.js";
 import { Btn, Card, Tag, Gauge, DualScroll } from "../ui.jsx";
 import { PrintButton } from "./Print.jsx";
 
@@ -192,8 +192,9 @@ function SlotEditor({ r, windows, office, onSave, onDone }) {
   const officeWish = !office && orig.type === "office"; // （念のため）事務の希望なら事務だけ
   // mode: "parts"（枠を選ぶ）／ "custom"（時間指定）／ "office"（事務。運営・社員のみ）
   const [mode, setMode] = useState(base.type === "office" || officeWish ? "office" : base.type === "custom" || !allowed.length ? "custom" : "parts");
-  const [parts, setParts] = useState(() => new Set(base.type !== "parts" ? [] : (base.parts || []).filter((p) => allowed.includes(p))));
-  const togglePart = (p) => { setMode("parts"); setParts((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n; }); };
+  // 選んだ枠。時間指定のときは「一緒に入れる枠」になる（例: ランチ＋19時〜ディナー終わり）
+  const [parts, setParts] = useState(() => new Set(base.type === "parts" ? (base.parts || []).filter((p) => allowed.includes(p)) : base.type === "custom" ? customParts(base) : []));
+  const togglePart = (p) => { if (mode === "office") setMode("parts"); setParts((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n; }); };
   const points = (seg) => {
     const out = new Set([seg[0], seg[1]]);
     for (let m = Math.ceil(seg[0] / STEP_MIN) * STEP_MIN; m < seg[1]; m += STEP_MIN) out.add(m);
@@ -223,11 +224,32 @@ function SlotEditor({ r, windows, office, onSave, onDone }) {
     else { setFrom(null); changeStart(Number(v)); }
   };
 
+  // 時間指定に一緒に入れる枠（時間指定の時間と重なる枠は入れられない）
+  const winOf = (p) => (windows[p] || DEFAULT_WINDOWS[p]).map((h) => h * 60);
+  const withParts = PART_KEYS.filter((p) => parts.has(p));
+  const clash = withParts.filter((p) => Math.min(end, winOf(p)[1]) > Math.max(start, winOf(p)[0]));
+  // 時間指定に切り替える。枠を選んでいて時間が重なるときは、枠の後ろから始める
+  const toggleCustom = () => {
+    if (mode === "custom") return setMode("parts");
+    setMode("custom");
+    if (withParts.length && clash.length) {
+      const after = Math.max(...withParts.map((p) => winOf(p)[1]));
+      const m = startOpts.find((x) => x >= after);
+      if (m != null) { setFrom(null); changeStart(m); }
+    }
+  };
+  // 終わりの時刻に「ディナー終わり」などを添える
+  const endLabel = (m) => {
+    const p = PART_KEYS.find((k) => winOf(k)[1] === m);
+    return p ? `${fromMin(m)}（${PARTS[p].label}終わり）` : fromMin(m);
+  };
+
   const save = async () => {
     if (mode === "parts" && !parts.size) return alert("枠を1つ以上選んでください");
-    const slot = mode === "parts" ? { type: "parts", parts: PART_KEYS.filter((p) => parts.has(p)), start_time: null, end_time: null }
+    if (mode === "custom" && clash.length) return alert(`時間指定の時間が${clash.map((p) => PARTS[p].label).join("・")}と重なっています。枠を外すか、時間を変えてください`);
+    const slot = mode === "parts" ? { type: "parts", parts: withParts, start_time: null, end_time: null }
       : mode === "office" ? { type: "office", parts: officeParts(span, [...work].filter((p) => workChoices.includes(p))), start_time: null, end_time: null }
-      : { type: "custom", parts: from ? [FROM_MARK(from)] : [], start_time: fromMin(start), end_time: fromMin(end) };
+      : { type: "custom", parts: [...withParts, ...(from ? [FROM_MARK(from)] : [])], start_time: fromMin(start), end_time: fromMin(end) };
     setBusy(true);
     try { await (onSave ? onSave(slot) : api.approveAs(r, slot)); onDone(); } finally { setBusy(false); }
   };
@@ -237,9 +259,9 @@ function SlotEditor({ r, windows, office, onSave, onDone }) {
     <div className="w-full mt-1 p-2 rounded text-xs flex flex-wrap items-center gap-2" style={{ background: "#F4F6F8" }}>
       <span className="opacity-70">出勤の枠</span>
       {!officeWish && allowed.map((p) => (
-        <button key={p} onClick={() => togglePart(p)} className="px-2.5 py-1 rounded" style={chip(mode === "parts" && parts.has(p), PARTS[p])}>{PARTS[p].label}</button>
+        <button key={p} onClick={() => togglePart(p)} className="px-2.5 py-1 rounded" style={chip(mode !== "office" && parts.has(p), PARTS[p])}>{PARTS[p].label}</button>
       ))}
-      {!officeWish && <button onClick={() => setMode("custom")} className="px-2.5 py-1 rounded" style={chip(mode === "custom")}>時間指定</button>}
+      {!officeWish && <button onClick={toggleCustom} className="px-2.5 py-1 rounded" style={chip(mode === "custom")}>時間指定</button>}
       {(office || officeWish) && <button onClick={() => setMode("office")} className="px-2.5 py-1 rounded" style={chip(mode === "office", OFFICE)}>{OFFICE.label}</button>}
       {mode === "office" && (
         <span className="flex items-center gap-1">
@@ -264,13 +286,17 @@ function SlotEditor({ r, windows, office, onSave, onDone }) {
             {fromOpts.map((p) => <option key={p} value={`from:${p}`}>{PARTS[p].label}開始から（{fromMin(winStart(p))}）</option>)}
             {startOpts.map((m) => <option key={m} value={m}>{fromMin(m)}</option>)}
           </select>〜
-          <select value={end} onChange={(e) => setEnd(Number(e.target.value))} className={sel}>{endOpts.map((m) => <option key={m} value={m}>{fromMin(m)}</option>)}</select>
+          <select value={end} onChange={(e) => setEnd(Number(e.target.value))} className={sel}>{endOpts.map((m) => <option key={m} value={m}>{endLabel(m)}</option>)}</select>
+          {withParts.length > 0 && (clash.length
+            ? <span style={{ color: RED }}>{clash.map((p) => PARTS[p].label).join("・")}と重なっています</span>
+            : <span className="opacity-60">→ {slotText({ type: "custom", parts: [...withParts, ...(from ? [FROM_MARK(from)] : [])], start_time: fromMin(start), end_time: fromMin(end) })}</span>)}
         </span>
       )}
       <span className="ml-auto flex gap-1">
         <Btn small tone="primary" disabled={busy} onClick={save}>この内容で出勤</Btn>
         <Btn small onClick={onDone}>やめる</Btn>
       </span>
+      {mode === "custom" && <div className="w-full opacity-60">時間指定のときに枠も選ぶと「枠＋時間指定」で出勤になります（例: ランチ＋19:00〜ディナー終わり → 表示「ラ＋19-22」）</div>}
       <div className="w-full opacity-60">
         {office ? "運営・社員は希望に関係なくすべての枠を選べます。「事務」は通し・ランチ・ディナーを選べ、残りの時間に同じ店舗で出勤する枠も付けられます。事務の部分は各枠の人数に数えません"
           : `希望（${slotText(orig)}）の範囲内で選べます`}
@@ -433,7 +459,7 @@ function MonthGrid({ data, days }) {
     const sh = D.sharedOf(s.id, d.k);
     if (sh) {
       const from = D.storeName(sh.store_id);
-      const ini = <span className="opacity-70" style={{ fontSize: 11 }}>{from.slice(0, 1)}</span>;
+      const ini = shortHasStore(sh) && sh.status !== "rejected" ? null : <span className="opacity-70" style={{ fontSize: 11 }}>{from.slice(0, 1)}</span>;
       if (sh.type === "off") return <span className="inline-block text-xs px-1 py-0.5 rounded whitespace-nowrap leading-tight" style={{ background: OFF_WISH.bg, color: OFF_WISH.fg, opacity: 0.6 }} title={`休み希望（${from}）`}>{ini}{OFF_WISH.short}</span>;
       if (sh.status === "approved") return <span className="inline-block text-xs px-1 py-0.5 rounded whitespace-nowrap leading-tight" style={{ background: "#E4E7EA", color: "#5A6B7A" }} title={`${from}で出勤 ${slotText(sh)}`}>{ini}{slotShort(sh)}</span>;
       if (sh.status === "rejected") return <span className="text-xs" style={{ color: STATUS.rejected.fg, opacity: 0.6 }} title={`${from}で休み（希望: ${slotText(sh)}）`}>{ini}✕</span>;
