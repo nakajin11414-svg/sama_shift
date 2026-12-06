@@ -268,7 +268,7 @@ export const BREAK_END = "17:00";
 
 // 日ごとに入れるのは各枠の終業と通しの休憩開始だけ（開始は店舗の枠の時間帯で固定）
 export const defaultDayHours = (windows = DEFAULT_WINDOWS) => ({
-  prep: { end: toT(windows.prep[1]) },
+  prep: { start: toT(windows.prep[0]), end: toT(windows.prep[1]) }, // 仕込みは開始も日ごとに入れる
   lunch: { end: toT(windows.lunch[1]) },
   dinner: { end: toT(windows.dinner[1]) },
   break_start: toT(windows.lunch[1]),
@@ -284,7 +284,8 @@ export function autoWork(req, H, windows = DEFAULT_WINDOWS, own = null) {
 function autoWorkBase(req, H, windows, own) {
   if (!H && !own) return null;
   const ps = partsOf(req, windows);
-  const win = (p) => windows[p] || DEFAULT_WINDOWS[p];
+  // 開始はその日の入力（仕込みの開始など）があればそれ、なければ店舗の枠の時間帯
+  const win = (p) => { const w = windows[p] || DEFAULT_WINDOWS[p]; return H?.[p]?.start ? [toHour(H[p].start), w[1]] : w; };
   const endOf = (p) => H?.[p]?.end || toT(win(p)[1]);
   let start, end;
   // 時間指定に枠を一緒に入れたとき（例: ランチ＋19時〜ディナー終わり）は、間の空いた時間を休憩にする

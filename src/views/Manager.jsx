@@ -967,7 +967,10 @@ const dvLabel = ({ p, role }) => `${PARTS[p].short}配${role === "main" ? 1 : 2}
 const normDelivery = (dv) => (!dv ? {} : dv.lunch || dv.dinner ? dv : { lunch: { main: dv.main || null, second: dv.second || null } });
 
 // 給与期間（締め日の翌日〜次の締め日）で実働を管理する。希望・承認・公開は暦の月のまま
-function WorkLogView({ data, mk }) {
+// leadStores: 店舗責任者として開くときの対象店舗（所属店舗）。締め確定・締め日・支給日は出さない
+export function WorkLogView({ data, mk, leadStores = null }) {
+  const lead = !!leadStores;
+  const stores = leadStores || data.stores;
   const [y, m] = mk.split("-").map(Number);
   const C = data.payClosingDay, P = data.payDay;
   // 初期値はヘッダーの表示月を支給月とする期間。月や締め日を変えたら追従する
@@ -979,13 +982,16 @@ function WorkLogView({ data, mk }) {
   const [busy, setBusy] = useState(false);
   const { pd, error } = usePayPeriodData(period, data.stores);
   const days = useMemo(() => periodDays(period), [period]);
-  const S = data.store;
-  const multiStore = data.stores.length > 1;
+  // 店舗責任者は所属店舗の中から選ぶ（ヘッダーで選んでいる店舗が所属店舗ならそれ）
+  const [leadSel, setLeadSel] = useState(null);
+  const S = lead ? stores.find((st) => st.id === leadSel) || stores.find((st) => st.id === data.store?.id) || stores[0] : data.store;
+  const multiStore = stores.length > 1;
   const cellW = 56;
 
   // 対象のシフト: 承認済み・アルバイト（研修中を含む）・表示中の店舗（全店舗で見るなら全店舗）
   const staffById = Object.fromEntries(data.staff.map((s) => [s.id, s]));
-  const reqs = (pd?.requests || []).filter((r) => isPartTime(staffById[r.staff_id]) && (allStores || r.store_id === S.id));
+  const storeIds = new Set(stores.map((st) => st.id));
+  const reqs = (pd?.requests || []).filter((r) => isPartTime(staffById[r.staff_id]) && (allStores ? storeIds.has(r.store_id) : r.store_id === S.id));
   const idx = {}; // staff_id -> store_id -> date -> request
   for (const r of reqs) ((idx[r.staff_id] ||= {})[r.store_id] ||= {})[r.date] = r;
   const hoursOf = (r) => (r && pd ? workHours(pd.workOf(r)) : 0);
@@ -996,7 +1002,7 @@ function WorkLogView({ data, mk }) {
     const byStore = idx[s.id];
     if (!byStore) continue;
     if (!allStores) { rows.push({ key: s.id, s, storeId: S.id, first: true }); continue; }
-    const sts = data.stores.filter((st) => byStore[st.id]);
+    const sts = stores.filter((st) => byStore[st.id]);
     sts.forEach((st, i) => rows.push({ key: `${s.id}:${st.id}`, s, storeId: st.id, storeName: st.name, first: i === 0 }));
     if (sts.length > 1) rows.push({ key: `${s.id}:total`, s, total: true, storeIds: sts.map((st) => st.id) });
   }
@@ -1032,7 +1038,7 @@ function WorkLogView({ data, mk }) {
   const csv = () => {
     const q = (x) => { const t = String(x ?? ""); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
     const lines = [
-      [`${period.label}`, allStores ? "全店舗" : S.name],
+      [`${period.label}`, allStores ? (lead ? stores.map((st) => st.name).join("・") : "全店舗") : S.name],
       ["名前", ...(allStores ? ["店舗"] : []), ...days.map((d) => `${d.m}/${d.d}(${WD[d.w]})`), "合計時間", "出勤日数", ...DV_COLS.map((c) => `${PARTS[c.p].label}${DELIVERY[c.role]}(回)`)],
     ];
     for (const row of rows) {
@@ -1071,7 +1077,12 @@ function WorkLogView({ data, mk }) {
           <span className="font-medium tabular-nums">{period.label}</span>
           <button onClick={() => setPeriod(shiftPayPeriod(period, 1))} className="px-2 py-0.5 rounded" style={{ border: `1px solid ${LINE}` }} aria-label="次の期間">›</button>
           {period.key !== base.key && <button onClick={() => setPeriod(base)} className="text-xs underline opacity-70">表示月に戻す</button>}
-          <span className="ml-auto flex flex-wrap items-center gap-2 text-xs">
+          {lead && multiStore && !allStores && (
+            <select value={S.id} onChange={(e) => setLeadSel(e.target.value)} className="border rounded px-1 py-0.5 bg-white text-xs" title="店舗">
+              {stores.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
+            </select>
+          )}
+          {!lead && <span className="ml-auto flex flex-wrap items-center gap-2 text-xs">
             <label className="flex items-center gap-1">締め日:
               <input type="number" min={1} max={28} key={`c${C}`} defaultValue={C} className={sel} style={{ borderColor: LINE }}
                 onBlur={(e) => { e.target.value = savePay("pay_closing_day", e.target.value, 1, 28, C); }}
@@ -1083,18 +1094,18 @@ function WorkLogView({ data, mk }) {
                 onBlur={(e) => { e.target.value = savePay("pay_day", e.target.value, 1, 31, P); }}
                 onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />日
             </label>
-          </span>
+          </span>}
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <span className="tabular-nums">合計 <b>{fmtHours(totalHours)}</b>h</span>
           <span className="tabular-nums">出勤 <b>{workDays}</b>日</span>
           <span className="tabular-nums" title="実働を入力済みのシフト / 承認済みのシフト">入力済 <b>{entered}</b>/{reqs.length}</span>
           {multiStore && (
-            <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={allStores} onChange={(e) => setAllStores(e.target.checked)} />全店舗で見る</label>
+            <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={allStores} onChange={(e) => setAllStores(e.target.checked)} />{lead ? "所属店舗をまとめて見る" : "全店舗で見る"}</label>
           )}
           <span className="ml-auto flex flex-wrap items-center gap-2">
             <Btn small onClick={csv} disabled={!rows.length}>CSVを保存</Btn>
-            {lockedS ? (
+            {lead ? null : lockedS ? (
               <Btn small disabled={busy || !pd} onClick={toggleLock}>確定済み（解除）</Btn>
             ) : (
               <Btn small tone="primary" disabled={busy || !pd} onClick={toggleLock}>締め確定{multiStore ? `（${S.name}）` : ""}</Btn>
@@ -1103,7 +1114,7 @@ function WorkLogView({ data, mk }) {
         </div>
         {lockedS && (
           <div className="text-xs mt-2 px-2 py-1 rounded" style={{ background: "#E3F1E8", color: "#0F3A24" }}>
-            {S.name} のこの期間は締め確定済みです{lockInfo?.locked_at && `（${new Date(lockInfo.locked_at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）`}。修正するには「確定済み（解除）」を押してください。
+            {S.name} のこの期間は締め確定済みです{lockInfo?.locked_at && `（${new Date(lockInfo.locked_at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）`}。{lead ? "修正が必要なときは管理者に解除を頼んでください。" : "修正するには「確定済み（解除）」を押してください。"}
           </div>
         )}
       </Card>
@@ -1224,7 +1235,8 @@ function DayWorkEditor({ data, day, rows, onClose }) {
   const saved = data.daySet[day.k] || {};
   const def = defaultDayHours(W);
   const [v, setV] = useState({
-    prep: { end: saved.work_hours?.prep?.end || def.prep.end },
+    // 仕込みは開始の基準が無いので、開始も日ごとに入れる（初期値は店舗の枠の時間帯）
+    prep: { start: saved.work_hours?.prep?.start || def.prep.start, end: saved.work_hours?.prep?.end || def.prep.end },
     lunch: { end: saved.work_hours?.lunch?.end || def.lunch.end },
     dinner: { end: saved.work_hours?.dinner?.end || def.dinner.end },
     break_start: saved.work_hours?.break_start || def.break_start,
@@ -1242,7 +1254,7 @@ function DayWorkEditor({ data, day, rows, onClose }) {
   const [busy, setBusy] = useState(false);
 
   // ランチ終業を変えたら、同じ時刻だった休憩開始も合わせる
-  const setEnd = (p, val) => setV({ ...v, [p]: { end: val }, ...(p === "lunch" && v.break_start === v.lunch.end ? { break_start: val } : {}) });
+  const setEnd = (p, val) => setV({ ...v, [p]: { ...v[p], end: val }, ...(p === "lunch" && v.break_start === v.lunch.end ? { break_start: val } : {}) });
   const workOf = (r) => autoWork(r, v, W, own[r.id]);
   const setOwnTime = (r, key, val) => { const w = workOf(r); setOwn({ ...own, [r.id]: { ...own[r.id], start_time: w.start_time, end_time: w.end_time, [key]: val } }); };
   // 休憩を一人ずつ決める（"" = 自動に戻す）
@@ -1293,7 +1305,12 @@ function DayWorkEditor({ data, day, rows, onClose }) {
         {PART_KEYS.map((p) => (
           <div key={p} className="flex items-center justify-between gap-2 mb-2">
             <Tag s={PARTS[p]}>{PARTS[p].label}</Tag>
-            <span className="flex items-center gap-1"><span className="tabular-nums opacity-70">{fixed(p)}〜</span>終業 <TimeSelect value={v[p].end} onChange={(x) => setEnd(p, x)} /></span>
+            <span className="flex items-center gap-1">
+              {p === "prep"
+                ? <>開始 <TimeSelect value={v.prep.start} onChange={(x) => setV({ ...v, prep: { ...v.prep, start: x } })} />〜</>
+                : <span className="tabular-nums opacity-70">{fixed(p)}〜</span>}
+              終業 <TimeSelect value={v[p].end} onChange={(x) => setEnd(p, x)} />
+            </span>
           </div>
         ))}
         <div className="flex items-center justify-between gap-2 mb-3">
@@ -1555,7 +1572,7 @@ function RosterView({ data, profile }) {
                         onKeyDown={(e) => e.key === "Enter" && e.target.blur()}
                         className="border rounded px-2 py-0.5 w-32" style={{ borderColor: LINE }} />
                       <div className="text-xs">
-                        {p ? <span className="opacity-60">LINE: {p.display_name}{p.role === "manager" && "（管理者）"}</span> : <span style={{ color: "#7A4A00" }}>LINE未連携</span>}
+                        {p ? <span className="opacity-60">LINE: {p.display_name}{p.role === "manager" ? "（管理者）" : s.work_lead ? "（店舗責任者）" : ""}</span> : <span style={{ color: "#7A4A00" }}>LINE未連携</span>}
                         {p?.line_friend_checked_at && (
                           <span className="ml-1 px-1 rounded" title={`公式アカウントの友だち追加（${new Date(p.line_friend_checked_at).toLocaleString("ja-JP")} 確認）`}
                             style={p.line_friend ? { background: "#CFE8D8", color: "#0F3A24" } : { background: "#F7E4E4", color: "#7A1E1E" }}>
@@ -1593,6 +1610,10 @@ function RosterView({ data, profile }) {
                         {!s.profile_id && !meLinked && <Btn small tone="primary" onClick={() => api.updateStaff(s.id, { profile_id: profile.id })}>これは自分</Btn>}
                         {p && p.role !== "manager" && <Btn small onClick={() => confirm(`${s.name} さんを管理者にしますか？`) && api.setRole(p.id, "manager")}>管理者にする</Btn>}
                         {p && p.role === "manager" && data.profiles.filter((x) => x.role === "manager").length > 1 && <Btn small onClick={() => api.setRole(p.id, "staff")}>管理者を外す</Btn>}
+                        {/* 店舗責任者: 管理者画面は開けないが、所属店舗の実働時間だけ見て入力できる（SQL 0020） */}
+                        {p && p.role !== "manager" && (s.work_lead
+                          ? <Btn small onClick={() => api.updateStaff(s.id, { work_lead: false })}>店舗責任者を外す</Btn>
+                          : <Btn small onClick={() => confirm(`${s.name} さんを店舗責任者にしますか？\n所属店舗の「実働時間」だけ見て入力できるようになります（管理者画面は開けません）。`) && api.updateStaff(s.id, { work_lead: true })}>店舗責任者にする</Btn>)}
                         {p && p.id !== profile.id && <Btn small onClick={() => unlink(s, p)}>連携解除</Btn>}
                         {!s.profile_id && <Btn small onClick={() => remove(s)}>名簿削除</Btn>}
                       </div>

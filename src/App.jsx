@@ -5,7 +5,7 @@ import { useShiftData } from "./lib/data.js";
 import { NAVY } from "./lib/util.js";
 import { Btn } from "./ui.jsx";
 import StaffView from "./views/Staff.jsx";
-import ManagerView from "./views/Manager.jsx";
+import ManagerView, { WorkLogView } from "./views/Manager.jsx";
 import PublishedView from "./views/Published.jsx";
 import AnnouncementsView from "./views/Announcements.jsx";
 import ManualView from "./views/Manual.jsx";
@@ -74,7 +74,11 @@ function Shell({ profile }) {
   // 未読のお知らせ件数（自分の店舗向けか全店舗向け）
   const unread = data ? data.announcements.filter((a) => a.created_at > profile.announcements_read_at && (!a.store_id || !data.store || a.store_id === data.store.id)).length : 0;
   const changeCount = data && isManager ? data.changes.filter((c) => c.status === "pending").length : 0;
-  const tabs = [["staff", "希望入力"], ...(isManager ? [["manager", "管理者", changeCount]] : []), ["published", "確定シフト"], ["news", "お知らせ", unread]];
+  // 店舗責任者（管理者以外で、名簿で「実働の入力」をオンにした人）: 所属店舗の実働時間だけ開ける
+  const me = data && !isManager ? data.staff.find((s) => s.profile_id === profile.id) : null;
+  const leadStores = me?.work_lead ? data.stores.filter((st) => data.staffStores.some((m) => m.staff_id === me.id && m.store_id === st.id)) : [];
+  const isLead = leadStores.length > 0;
+  const tabs = [["staff", "希望入力"], ...(isManager ? [["manager", "管理者", changeCount]] : []), ...(isLead ? [["worklog", "実働時間"]] : []), ["published", "確定シフト"], ["news", "お知らせ", unread]];
 
   return (
     <div style={{ color: NAVY, background: "#EEF1F3", minHeight: "100vh" }}>
@@ -110,6 +114,7 @@ function Shell({ profile }) {
         : !data.store && mode !== "manager" && !mode.startsWith("manual") ? <div className="p-6 text-sm">店舗がまだ登録されていません。管理者が「管理者 → 店舗」から登録してください。</div>
         : mode === "staff" ? <StaffView data={data} days={days} profile={profile} />
         : mode === "manager" && isManager ? <ManagerView data={data} days={days} mk={mk} profile={profile} />
+        : mode === "worklog" && isLead ? <div className="p-4 mx-auto max-w-6xl"><WorkLogView data={data} mk={mk} leadStores={leadStores} /></div>
         : mode === "news" ? <AnnouncementsView data={data} profile={profile} isManager={isManager} />
         : mode === "manual-manager" && isManager ? <ManualView kind="manager" />
         : mode === "manual-staff" ? <ManualView kind="staff" />
