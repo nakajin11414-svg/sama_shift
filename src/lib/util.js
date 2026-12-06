@@ -128,6 +128,8 @@ export const toHour = (t) => {
   const [h, mm] = (t || "0:0").split(":").map(Number);
   return h + (mm || 0) / 60;
 };
+// 時（小数）同士が同じ時刻か（10:20 のような端数は小数で誤差が出るので分で比べる）
+const sameMin = (a, b) => Math.round(a * 60) === Math.round(b * 60);
 const overlaps = (s, e, [a, b]) => Math.min(e, b) - Math.max(s, a) > 0;
 
 // 希望がどの枠に入るか
@@ -274,7 +276,12 @@ export const defaultDayHours = (windows = DEFAULT_WINDOWS) => ({
 
 // その人の始業・終業・休憩を出す
 // H: その日の終業（一括入力）、own: 個別に直した始業・終業（あれば優先）
+//   own.break_custom が true なら、休憩は own.break_min（個別に決めた休憩）を使う
 export function autoWork(req, H, windows = DEFAULT_WINDOWS, own = null) {
+  const w = autoWorkBase(req, H, windows, own);
+  return w && own?.break_custom ? { ...w, break_min: Math.max(0, Number(own.break_min) || 0) } : w;
+}
+function autoWorkBase(req, H, windows, own) {
   if (!H && !own) return null;
   const ps = partsOf(req, windows);
   const win = (p) => windows[p] || DEFAULT_WINDOWS[p];
@@ -285,7 +292,7 @@ export function autoWork(req, H, windows = DEFAULT_WINDOWS, own = null) {
   if (req.type === "custom" && extra.length) {
     const e = toHour(req.end_time);
     const cs = customFrom(req) ? win(customFrom(req))[0] : toHour(req.start_time);
-    const ce = e === win("lunch")[1] ? toHour(endOf("lunch")) : e === win("dinner")[1] ? toHour(endOf("dinner")) : e;
+    const ce = sameMin(e, win("lunch")[1]) ? toHour(endOf("lunch")) : sameMin(e, win("dinner")[1]) ? toHour(endOf("dinner")) : e;
     const segs = [[cs, ce], ...extra.map((p) => [win(p)[0], toHour(endOf(p))])].sort((a, b) => a[0] - b[0]);
     let gap = 0, reach = segs[0][1];
     for (const [a, b] of segs.slice(1)) { if (a > reach) gap += a - reach; reach = Math.max(reach, b); }
@@ -299,18 +306,28 @@ export function autoWork(req, H, windows = DEFAULT_WINDOWS, own = null) {
     // 「ランチ終業」「ディナー終業」で入れた希望は、その日の実際の終業に合わせる
     const e = toHour(req.end_time);
     start = customFrom(req) ? toT(win(customFrom(req))[0]) : hhmm(req.start_time); // 「○○開始から」は枠の開始に合わせる
-    end = e === win("lunch")[1] ? endOf("lunch") : e === win("dinner")[1] ? endOf("dinner") : hhmm(req.end_time);
+    end = sameMin(e, win("lunch")[1]) ? endOf("lunch") : sameMin(e, win("dinner")[1]) ? endOf("dinner") : hhmm(req.end_time);
   } else {
     if (!ps.length) return null;
     start = toT(Math.min(...ps.map((p) => win(p)[0])));
     end = ps.map(endOf).reduce((a, b) => (toHour(b) > toHour(a) ? b : a));
   }
+  const s = toHour(start), e = toHour(end);
+  const inside = (a, b) => Math.max(0, Math.min(e, b) - Math.max(s, a)); // 始業〜終業の中にある長さ
   // 通しは休憩開始〜17時を休憩にする
   const through = ps.includes("lunch") && ps.includes("dinner");
-  const bs = Math.max(toHour(start), toHour(H?.break_start || endOf("lunch")));
-  const be = Math.min(toHour(end), toHour(BREAK_END));
-  const break_min = through ? Math.max(0, Math.round((be - bs) * 60)) : 0;
-  return { start_time: start, end_time: end, break_min };
+  const bs = toHour(H?.break_start || endOf("lunch"));
+  let rest = through ? inside(bs, toHour(BREAK_END)) : 0;
+  // 仕込みは別に数える: 仕込みの開始〜仕込み終業、次の枠はその枠の開始から
+  //   仕込み終業〜次の枠の開始は数えない（仕込みが次の枠の開始を超えたら、その開始までで数える）
+  if (req.type !== "custom" && ps.includes("prep")) {
+    const others = ps.filter((p) => p !== "prep");
+    if (others.length) {
+      const next = Math.min(...others.map((p) => win(p)[0]));
+      rest += inside(Math.min(toHour(endOf("prep")), next), next);
+    }
+  }
+  return { start_time: start, end_time: end, break_min: Math.round(rest * 60) };
 }
 export const workHours = (log) => (log ? Math.max(0, toHour(log.end_time) - toHour(log.start_time) - (log.break_min || 0) / 60) : 0);
 export const fmtHours = (h) => (Math.round(h * 100) / 100).toFixed(2).replace(/\.?0+$/, "");

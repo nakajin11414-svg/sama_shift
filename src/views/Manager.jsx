@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, notifyResult, usePayPeriodData } from "../lib/data.js";
-import { WD, PARTS, PART_KEYS, STATUS, CHANGE_STATUS, OFFICE, OFFICE_SPANS, officeSpan, officeParts, officeWorkParts, OFF_WISH, canOffice, isPartTime, TYPE, SKILLS, POSITIONS, skillShort, NAVY, LINE, RED, CLOSED_BG, fmt, pad, holidayName, skillShortage, DEFAULT_RULE, DEFAULT_WINDOWS, slotText, slotShort, slotStyle, shortHasStore, customFrom, customParts, FROM_MARK, dayColor, defaultDayHours, autoWork, BREAK_END, workHours, fmtHours, hhmm, hourLabel, payPeriodOfMonth, shiftPayPeriod, periodDays } from "../lib/util.js";
+import { WD, PARTS, PART_KEYS, STATUS, CHANGE_STATUS, OFFICE, OFFICE_SPANS, officeSpan, officeParts, officeWorkParts, OFF_WISH, canOffice, isPartTime, TYPE, SKILLS, POSITIONS, skillShort, NAVY, LINE, RED, CLOSED_BG, fmt, pad, holidayName, skillShortage, DEFAULT_RULE, DEFAULT_WINDOWS, slotText, slotShort, slotStyle, covers, shortHasStore, customFrom, customParts, FROM_MARK, dayColor, defaultDayHours, autoWork, BREAK_END, workHours, fmtHours, hhmm, hourLabel, payPeriodOfMonth, shiftPayPeriod, periodDays } from "../lib/util.js";
 import { Btn, Card, Tag, Gauge, DualScroll } from "../ui.jsx";
 import { PrintButton } from "./Print.jsx";
 
@@ -160,12 +160,12 @@ const toMin = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + 
 const fromMin = (n) => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
 
 function slotChoices(orig, windows) {
-  const win = (p) => windows[p] || DEFAULT_WINDOWS[p];
+  const win = (p) => (windows[p] || DEFAULT_WINDOWS[p]).map((h) => Math.round(h * 60) / 60);
   let allowed; // 選べる枠
   let segments; // 時間指定できる範囲 [開始分, 終了分][]
   if (orig.type === "custom") {
     const s = toMin(hhmm(orig.start_time)), e = toMin(hhmm(orig.end_time));
-    allowed = PART_KEYS.filter((p) => win(p)[0] * 60 >= s && win(p)[1] * 60 <= e);
+    allowed = PART_KEYS.filter((p) => Math.round(win(p)[0] * 60) >= s && Math.round(win(p)[1] * 60) <= e);
     segments = [[s, e]];
   } else {
     const ps = PART_KEYS.filter((p) => (orig.parts || []).includes(p));
@@ -173,13 +173,13 @@ function slotChoices(orig, windows) {
     // 続いている枠（仕込み→ランチ→ディナー）はつなげて1つの範囲にする
     segments = [];
     ps.forEach((p, i) => {
-      const [a, b] = win(p).map((h) => h * 60);
+      const [a, b] = win(p).map((h) => Math.round(h * 60));
       const prev = ps[i - 1];
       if (prev && PART_KEYS.indexOf(prev) === PART_KEYS.indexOf(p) - 1) segments[segments.length - 1][1] = Math.max(segments[segments.length - 1][1], b);
       else segments.push([a, b]);
     });
   }
-  if (!segments.length) segments = [win("lunch").map((h) => h * 60)]; // 念のため（枠の無い希望）
+  if (!segments.length) segments = [win("lunch").map((h) => Math.round(h * 60))]; // 念のため（枠の無い希望）
   return { allowed, segments };
 }
 
@@ -217,7 +217,7 @@ function SlotEditor({ r, windows, office, onSave, onDone }) {
   const endOpts = points(segOf(start)).filter((m) => m > start);
   const changeStart = (m) => { setStart(m); if (end <= m || end > segOf(m)[1]) setEnd(segOf(m)[1]); };
   // 「○○開始から」は、その枠の開始時刻が選べる範囲にあるときだけ出す
-  const winStart = (p) => (windows[p] || DEFAULT_WINDOWS[p])[0] * 60;
+  const winStart = (p) => Math.round((windows[p] || DEFAULT_WINDOWS[p])[0] * 60);
   const fromOpts = PART_KEYS.filter((p) => startOpts.includes(winStart(p)));
   const pickStart = (v) => {
     if (v.startsWith("from:")) { const p = v.slice(5); setFrom(p); changeStart(winStart(p)); }
@@ -225,7 +225,7 @@ function SlotEditor({ r, windows, office, onSave, onDone }) {
   };
 
   // 時間指定に一緒に入れる枠（時間指定の時間と重なる枠は入れられない）
-  const winOf = (p) => (windows[p] || DEFAULT_WINDOWS[p]).map((h) => h * 60);
+  const winOf = (p) => (windows[p] || DEFAULT_WINDOWS[p]).map((h) => Math.round(h * 60));
   const withParts = PART_KEYS.filter((p) => parts.has(p));
   const clash = withParts.filter((p) => Math.min(end, winOf(p)[1]) > Math.max(start, winOf(p)[0]));
   // 時間指定に切り替える。枠を選んでいて時間が重なるときは、枠の後ろから始める
@@ -956,8 +956,15 @@ function ChangesView({ data, days }) {
 }
 
 // ---------- 実働時間 ----------
-const HALF_HOURS = Array.from({ length: 49 }, (_, i) => i / 2); // 0〜24時、30分刻み
+const WINDOW_MINS = Array.from({ length: 24 * 6 + 1 }, (_, i) => i * 10); // 枠の時間帯の選択肢: 0〜24時、10分刻み（分）
 const DELIVERY = { main: "メインデリバリー", second: "二台目デリバリー" };
+// デリバリー担当はランチ・ディナーで分ける
+//   day_settings.delivery = { lunch: { main, second }, dinner: { main, second } }
+//   以前の形 { main, second }（ランチ・ディナーの区別なし）はランチとして読む
+const DV_PARTS = ["lunch", "dinner"];
+const DV_COLS = DV_PARTS.flatMap((p) => Object.keys(DELIVERY).map((role) => ({ p, role })));
+const dvLabel = ({ p, role }) => `${PARTS[p].short}配${role === "main" ? 1 : 2}`; // ラ配1・デ配2 など
+const normDelivery = (dv) => (!dv ? {} : dv.lunch || dv.dinner ? dv : { lunch: { main: dv.main || null, second: dv.second || null } });
 
 // 給与期間（締め日の翌日〜次の締め日）で実働を管理する。希望・承認・公開は暦の月のまま
 function WorkLogView({ data, mk }) {
@@ -997,8 +1004,8 @@ function WorkLogView({ data, mk }) {
   const reqsOfRow = (row) => (row.total ? row.storeIds : [row.storeId]).flatMap((sid) => Object.values(idx[row.s.id]?.[sid] || {}));
   const rowHours = (row) => reqsOfRow(row).reduce((a, r) => a + hoursOf(r), 0);
   const rowDays = (row) => new Set(reqsOfRow(row).map((r) => r.date)).size;
-  const deliveries = (row, role) => (row.total ? row.storeIds : [row.storeId])
-    .reduce((a, sid) => a + days.filter((d) => pd?.daySet[sid]?.[d.k]?.delivery?.[role] === row.s.id).length, 0);
+  const deliveries = (row, { p, role }) => (row.total ? row.storeIds : [row.storeId])
+    .reduce((a, sid) => a + days.filter((d) => normDelivery(pd?.daySet[sid]?.[d.k]?.delivery)[p]?.[role] === row.s.id).length, 0);
 
   // 期間全体の集計
   const totalHours = reqs.reduce((a, r) => a + hoursOf(r), 0);
@@ -1026,14 +1033,14 @@ function WorkLogView({ data, mk }) {
     const q = (x) => { const t = String(x ?? ""); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
     const lines = [
       [`${period.label}`, allStores ? "全店舗" : S.name],
-      ["名前", ...(allStores ? ["店舗"] : []), ...days.map((d) => `${d.m}/${d.d}(${WD[d.w]})`), "合計時間", "出勤日数", `${DELIVERY.main}(回)`, `${DELIVERY.second}(回)`],
+      ["名前", ...(allStores ? ["店舗"] : []), ...days.map((d) => `${d.m}/${d.d}(${WD[d.w]})`), "合計時間", "出勤日数", ...DV_COLS.map((c) => `${PARTS[c.p].label}${DELIVERY[c.role]}(回)`)],
     ];
     for (const row of rows) {
       const cells = days.map((d) => {
         const rs = row.total ? row.storeIds.map((sid) => idx[row.s.id]?.[sid]?.[d.k]).filter(Boolean) : [reqOf(row, d.k)].filter(Boolean);
         return rs.some((r) => pd.workOf(r)) ? fmtHours(rs.reduce((a, r) => a + hoursOf(r), 0)) : "";
       });
-      lines.push([row.s.name, ...(allStores ? [row.total ? "合計" : row.storeName] : []), ...cells, fmtHours(rowHours(row)), rowDays(row), deliveries(row, "main"), deliveries(row, "second")]);
+      lines.push([row.s.name, ...(allStores ? [row.total ? "合計" : row.storeName] : []), ...cells, fmtHours(rowHours(row)), rowDays(row), ...DV_COLS.map((c) => deliveries(row, c))]);
     }
     const blob = new Blob(["﻿" + lines.map((l) => l.map(q).join(",")).join("\n")], { type: "text/csv" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
@@ -1123,12 +1130,14 @@ function WorkLogView({ data, mk }) {
                   })}
                   <th className="px-2 py-1 text-xs font-medium whitespace-nowrap" style={{ borderBottom: `1px solid ${LINE}`, borderLeft: `2px solid ${NAVY}` }}>合計</th>
                   <th className="px-2 py-1 text-xs font-medium whitespace-nowrap" style={{ borderBottom: `1px solid ${LINE}` }}>日数</th>
-                  <th className="px-2 py-1 text-xs font-medium whitespace-nowrap" style={{ borderBottom: `1px solid ${LINE}` }} title={DELIVERY.main}>配メイン</th>
-                  <th className="px-2 py-1 text-xs font-medium whitespace-nowrap" style={{ borderBottom: `1px solid ${LINE}` }} title={DELIVERY.second}>配2台目</th>
+                  {DV_COLS.map((c) => (
+                    <th key={`${c.p}${c.role}`} className="px-2 py-1 text-xs font-medium whitespace-nowrap" style={{ borderBottom: `1px solid ${LINE}` }}
+                      title={`${PARTS[c.p].label}の${DELIVERY[c.role]}`}>{PARTS[c.p].short}{c.role === "main" ? "配メイン" : "配2台目"}</th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
-                {rows.length === 0 && <tr><td colSpan={days.length + 5} className="px-3 py-6 text-sm opacity-60">この期間に出勤のアルバイトがいません。</td></tr>}
+                {rows.length === 0 && <tr><td colSpan={days.length + 3 + DV_COLS.length}className="px-3 py-6 text-sm opacity-60">この期間に出勤のアルバイトがいません。</td></tr>}
                 {rows.map((row) => {
                   const line = row.first && allStores ? `1px solid ${LINE}` : "1px solid #EEF1F3";
                   const locked = !row.total && pd.locked(row.storeId);
@@ -1151,7 +1160,8 @@ function WorkLogView({ data, mk }) {
                         }
                         const r = reqOf(row, d.k);
                         const w = r && pd.workOf(r);
-                        const dv = pd.daySet[row.storeId]?.[d.k]?.delivery || {};
+                        const dv = normDelivery(pd.daySet[row.storeId]?.[d.k]?.delivery);
+                        const myDv = DV_COLS.filter((c) => dv[c.p]?.[c.role] === row.s.id);
                         return (
                           <td key={d.k} className="text-center py-1 text-xs tabular-nums" style={style}>
                             {r && (
@@ -1161,14 +1171,13 @@ function WorkLogView({ data, mk }) {
                                 {w ? fmtHours(workHours(w)) : "−"}{w?.individual && "*"}
                               </button>
                             )}
-                            {(dv.main === row.s.id || dv.second === row.s.id) && <span className="block" style={{ color: "#7A4A00" }}>{dv.main === row.s.id ? "配1" : "配2"}</span>}
+                            {myDv.length > 0 && <span className="block whitespace-nowrap" style={{ color: "#7A4A00" }}>{myDv.map(dvLabel).join(" ")}</span>}
                           </td>
                         );
                       })}
                       <td className="text-right px-2 py-1 text-sm tabular-nums font-medium whitespace-nowrap" style={{ borderLeft: `2px solid ${NAVY}`, borderTop: line }}>{fmtHours(rowHours(row))}h</td>
                       <td className="text-right px-2 py-1 text-sm tabular-nums" style={{ borderTop: line }}>{rowDays(row)}</td>
-                      <td className="text-right px-2 py-1 text-sm tabular-nums" style={{ borderTop: line }}>{deliveries(row, "main") || ""}</td>
-                      <td className="text-right px-2 py-1 text-sm tabular-nums" style={{ borderTop: line }}>{deliveries(row, "second") || ""}</td>
+                      {DV_COLS.map((c) => <td key={`${c.p}${c.role}`} className="text-right px-2 py-1 text-sm tabular-nums" style={{ borderTop: line }}>{deliveries(row, c) || ""}</td>)}
                     </tr>
                   );
                 })}
@@ -1179,7 +1188,7 @@ function WorkLogView({ data, mk }) {
       )}
       <div className="mt-1 text-xs opacity-70">
         日付をタップ → {S.name} のその日の終業・通しの休憩・デリバリー担当を入力（早上がり・遅刻も一人ずつ直せます）。
-        「入力済」＝その日の実働を入力済み ／ 「−」＝出勤だが実働が未入力 ／ 「*」＝個別に直した人 ／ 配1＝メインデリバリー、配2＝二台目デリバリー ／ 太線＝月の変わり目
+        「入力済」＝その日の実働を入力済み ／ 「−」＝出勤だが実働が未入力 ／ 「*」＝個別に直した人 ／ ラ配1・デ配1＝ランチ・ディナーのメインデリバリー、ラ配2・デ配2＝二台目デリバリー ／ 太線＝月の変わり目
       </div>
       {dayEdit && pd && (
         <DayWorkEditor key={`${dayEdit.storeId}:${dayEdit.day.k}`} data={editorData(dayEdit.storeId)} day={dayEdit.day}
@@ -1208,6 +1217,7 @@ function TimeSelect({ value, onChange }) {
   );
 }
 
+const BREAK_OPTS = Array.from({ length: 25 }, (_, i) => i * 10); // 個別の休憩: 0〜240分、10分刻み
 // その日の実働をまとめて入力（終業・通しの休憩・デリバリー担当）＋一人ずつの修正
 function DayWorkEditor({ data, day, rows, onClose }) {
   const W = data.windows;
@@ -1219,23 +1229,43 @@ function DayWorkEditor({ data, day, rows, onClose }) {
     dinner: { end: saved.work_hours?.dinner?.end || def.dinner.end },
     break_start: saved.work_hours?.break_start || def.break_start,
   });
-  const [own, setOwn] = useState(() => Object.fromEntries(rows.filter(({ r }) => data.logs[r.id]).map(({ r }) => [r.id, { start_time: hhmm(data.logs[r.id].start_time), end_time: hhmm(data.logs[r.id].end_time) }])));
-  const [dv, setDv] = useState({ main: saved.delivery?.main || "", second: saved.delivery?.second || "" });
+  const [own, setOwn] = useState(() => Object.fromEntries(rows.filter(({ r }) => data.logs[r.id]).map(({ r }) => {
+    const l = data.logs[r.id];
+    return [r.id, { start_time: hhmm(l.start_time), end_time: hhmm(l.end_time), ...(l.break_custom ? { break_custom: true, break_min: l.break_min } : {}) }];
+  })));
+  // デリバリー担当（ランチ・ディナーごと）
+  const [dv, setDv] = useState(() => {
+    const n = normDelivery(saved.delivery);
+    return Object.fromEntries(DV_PARTS.map((p) => [p, { main: n[p]?.main || "", second: n[p]?.second || "" }]));
+  });
+  const setDvOf = (p, role, val) => setDv({ ...dv, [p]: { ...dv[p], [role]: val } });
   const [busy, setBusy] = useState(false);
 
   // ランチ終業を変えたら、同じ時刻だった休憩開始も合わせる
   const setEnd = (p, val) => setV({ ...v, [p]: { end: val }, ...(p === "lunch" && v.break_start === v.lunch.end ? { break_start: val } : {}) });
   const workOf = (r) => autoWork(r, v, W, own[r.id]);
-  const setOwnTime = (r, key, val) => { const w = workOf(r); setOwn({ ...own, [r.id]: { start_time: w.start_time, end_time: w.end_time, [key]: val } }); };
+  const setOwnTime = (r, key, val) => { const w = workOf(r); setOwn({ ...own, [r.id]: { ...own[r.id], start_time: w.start_time, end_time: w.end_time, [key]: val } }); };
+  // 休憩を一人ずつ決める（"" = 自動に戻す）
+  const setOwnBreak = (r, val) => {
+    const w = workOf(r), cur = { ...own[r.id], start_time: w.start_time, end_time: w.end_time };
+    if (val === "") { delete cur.break_custom; delete cur.break_min; } else Object.assign(cur, { break_custom: true, break_min: Number(val) });
+    setOwn({ ...own, [r.id]: cur });
+  };
   const resetOwn = (r) => { const n = { ...own }; delete n[r.id]; setOwn(n); };
 
   const save = async () => {
     setBusy(true);
     try {
-      const delivery = dv.main || dv.second ? { main: dv.main || null, second: dv.second || null } : null;
+      const used = DV_PARTS.filter((p) => dv[p].main || dv[p].second);
+      const delivery = used.length ? Object.fromEntries(used.map((p) => [p, { main: dv[p].main || null, second: dv[p].second || null }])) : null;
       await api.setDayWork(data.store.id, day.k, v, delivery);
       for (const { r } of rows) {
-        if (own[r.id]) await api.upsertWorkLog({ request_id: r.id, ...own[r.id], break_min: workOf(r).break_min, note: null });
+        if (own[r.id]) {
+          const o = own[r.id];
+          // break_custom は使うとき（今回 true か、前に true だった）だけ送る（0019 を実行していなくても今までどおり保存できる）
+          const bc = o.break_custom || data.logs[r.id]?.break_custom ? { break_custom: !!o.break_custom } : {};
+          await api.upsertWorkLog({ request_id: r.id, start_time: o.start_time, end_time: o.end_time, break_min: workOf(r).break_min, ...bc, note: null });
+        }
         else if (data.logs[r.id]) await api.deleteWorkLog(r.id);
       }
       onClose();
@@ -1251,7 +1281,9 @@ function DayWorkEditor({ data, day, rows, onClose }) {
   };
 
   const fixed = (p) => { const h = W[p][0]; return `${Math.floor(h)}:${pad(Math.round((h % 1) * 60))}`; };
-  const staffOpts = (exclude) => rows.filter(({ s }) => s.id !== exclude).map(({ s }) => <option key={s.id} value={s.id}>{s.name}{s.can_delivery ? `（${SKILLS.can_delivery.short}）` : ""}</option>);
+  // その枠に出勤している人だけ（選んである人は枠から外れていても残す）
+  const staffOpts = (p, exclude, current) => rows.filter(({ s, r }) => s.id !== exclude && (s.id === current || covers(r, p, W)))
+    .map(({ s }) => <option key={s.id} value={s.id}>{s.name}{s.can_delivery ? `（${SKILLS.can_delivery.short}）` : ""}</option>);
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center p-4" style={{ background: "rgba(31,42,68,.4)" }} onClick={onClose}>
@@ -1269,17 +1301,22 @@ function DayWorkEditor({ data, day, rows, onClose }) {
           <span className="flex items-center gap-1"><TimeSelect value={v.break_start} onChange={(x) => setV({ ...v, break_start: x })} />〜{BREAK_END}</span>
         </div>
 
-        {Object.entries(DELIVERY).map(([role, label]) => (
-          <div key={role} className="flex items-center justify-between gap-2 mb-2">
-            <span>{label}</span>
-            <select value={dv[role]} onChange={(e) => setDv({ ...dv, [role]: e.target.value })} className="border rounded px-1 py-0.5 bg-white">
-              <option value="">なし</option>
-              {staffOpts(role === "second" ? dv.main : dv.second)}
-            </select>
+        {DV_PARTS.map((p) => (
+          <div key={p} className="mb-2">
+            <Tag s={PARTS[p]}>{PARTS[p].label}のデリバリー</Tag>
+            {Object.entries(DELIVERY).map(([role, label]) => (
+              <div key={role} className="flex items-center justify-between gap-2 mt-1 pl-2">
+                <span>{label}</span>
+                <select value={dv[p][role]} onChange={(e) => setDvOf(p, role, e.target.value)} className="border rounded px-1 py-0.5 bg-white">
+                  <option value="">なし</option>
+                  {staffOpts(p, role === "second" ? dv[p].main : dv[p].second, dv[p][role])}
+                </select>
+              </div>
+            ))}
           </div>
         ))}
 
-        <div className="mt-3 mb-1 text-xs opacity-70">この日働いたアルバイト（早上がり・遅刻は始業・終業を直すと個別扱いになります）</div>
+        <div className="mt-3 mb-1 text-xs opacity-70">この日働いたアルバイト（早上がり・遅刻は始業・終業を直すと個別扱いになります。休憩が違う人は「休」で分数を選べます）</div>
         {rows.filter(({ s }) => isPartTime(s)).length === 0 ? <div className="text-xs opacity-60 mb-3">出勤のアルバイトがいません。</div> : (
           <ul className="mb-3 text-xs divide-y" style={{ borderTop: `1px solid ${LINE}`, borderColor: "#EEF1F3" }}>
             {rows.filter(({ s }) => isPartTime(s)).map(({ s, r }) => {
@@ -1292,7 +1329,16 @@ function DayWorkEditor({ data, day, rows, onClose }) {
                     <span className="flex items-center gap-1 ml-auto">
                       <TimeSelect value={w.start_time} onChange={(x) => setOwnTime(r, "start_time", x)} />〜
                       <TimeSelect value={w.end_time} onChange={(x) => setOwnTime(r, "end_time", x)} />
-                      <span className="tabular-nums w-24 text-right">{w.break_min > 0 && `休${w.break_min}分 `}{fmtHours(workHours(w))}h</span>
+                      <span className="flex items-center gap-0.5 ml-1" title="休憩（自動 = 通しの休憩・仕込みとランチの間から計算）">
+                        休
+                        <select value={own[r.id]?.break_custom ? String(own[r.id].break_min) : ""} onChange={(e) => setOwnBreak(r, e.target.value)}
+                          className="border rounded px-0.5 py-0.5 bg-white tabular-nums" style={own[r.id]?.break_custom ? { outline: "1px solid #7A4A00" } : undefined}>
+                          <option value="">自動（{autoWork(r, v, W, own[r.id] ? { start_time: w.start_time, end_time: w.end_time } : null)?.break_min ?? 0}分）</option>
+                          {[...new Set([...BREAK_OPTS, ...(own[r.id]?.break_custom ? [own[r.id].break_min] : [])])].sort((a, b) => a - b)
+                            .map((m) => <option key={m} value={m}>{m}分</option>)}
+                        </select>
+                      </span>
+                      <span className="tabular-nums w-12 text-right">{fmtHours(workHours(w))}h</span>
                     </span>
                   ) : <span className="ml-auto">−</span>}
                   {own[r.id] && <button onClick={() => resetOwn(r)} className="px-1.5 rounded" style={{ color: "#7A4A00", border: "1px solid #E2C99A" }} title="この日の時間に戻す">個別 ✕</button>}
@@ -1634,8 +1680,8 @@ function StoresView({ data, days }) {
                 {[0, 1].map((i) => (
                   <span key={i} className="flex items-center gap-1">
                     {i === 1 && "〜"}
-                    <select value={windows[p]?.[i] ?? 0} onChange={(e) => setWindow(p, i, e.target.value)} className="border rounded px-1 py-0.5 bg-white tabular-nums">
-                      {HALF_HOURS.map((h) => <option key={h} value={h}>{hourLabel(h)}</option>)}
+                    <select value={Math.round((windows[p]?.[i] ?? 0) * 60)} onChange={(e) => setWindow(p, i, Number(e.target.value) / 60)} className="border rounded px-1 py-0.5 bg-white tabular-nums">
+                      {WINDOW_MINS.map((m) => <option key={m} value={m}>{hourLabel(m / 60)}</option>)}
                     </select>
                   </span>
                 ))}
