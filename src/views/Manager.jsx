@@ -1209,22 +1209,29 @@ export function WorkLogView({ data, mk, leadStores = null }) {
   );
 }
 
-// 時刻の選択（時・分のプルダウン）
-const HOUR_OPTS = Array.from({ length: 18 }, (_, i) => i + 6); // 6〜23時
-const MIN_OPTS = Array.from({ length: 60 }, (_, i) => i);
+// 入力された時刻を "HH:MM" に（"10:04" "10：04" "1004" "10時4分" "10" などを受け付ける。読めなければ null）
+function parseTimeInput(s) {
+  const t = String(s || "").normalize("NFKC").trim();
+  let h, m;
+  const sep = t.match(/^(\d{1,2})\s*(?::|時|\.)\s*(\d{1,2})?\s*分?$/);
+  if (sep) { h = Number(sep[1]); m = Number(sep[2] || 0); }
+  else if (/^\d{1,4}$/.test(t)) { if (t.length <= 2) { h = Number(t); m = 0; } else { h = Number(t.slice(0, -2)); m = Number(t.slice(-2)); } }
+  else return null;
+  return h >= 0 && h <= 23 && m >= 0 && m <= 59 ? `${pad(h)}:${pad(m)}` : null;
+}
+// 時刻の入力（キーボードで直接入力。欄を離れるか Enter で決まる。読めない入力は元に戻す）
 function TimeSelect({ value, onChange }) {
-  const [h, m] = (value || "00:00").split(":").map(Number);
-  const hours = HOUR_OPTS.includes(h) ? HOUR_OPTS : [...HOUR_OPTS, h].sort((a, b) => a - b);
-  const cls = "border rounded px-0.5 py-0.5 bg-white tabular-nums";
+  const [draft, setDraft] = useState(value || "");
+  useEffect(() => { setDraft(value || ""); }, [value]);
+  const commit = () => {
+    const t = parseTimeInput(draft);
+    if (t) { setDraft(t); if (t !== value) onChange(t); } else setDraft(value || "");
+  };
   return (
-    <span className="inline-flex items-center gap-0.5">
-      <select value={h} onChange={(e) => onChange(`${pad(Number(e.target.value))}:${pad(m)}`)} className={cls}>
-        {hours.map((x) => <option key={x} value={x}>{x}</option>)}
-      </select>:
-      <select value={m} onChange={(e) => onChange(`${pad(h)}:${pad(Number(e.target.value))}`)} className={cls}>
-        {MIN_OPTS.map((x) => <option key={x} value={x}>{pad(x)}</option>)}
-      </select>
-    </span>
+    <input type="text" inputMode="numeric" value={draft} placeholder="10:00" title="例: 10:04 / 1004"
+      onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
+      className="w-14 border rounded px-1 py-0.5 bg-white tabular-nums text-center" />
   );
 }
 

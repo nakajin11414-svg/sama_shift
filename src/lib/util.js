@@ -321,6 +321,7 @@ function autoWorkBase(req, H, windows, own) {
   let rest = through ? inside(bs, toHour(BREAK_END)) : 0;
   // 仕込みは別に数える: 仕込みの開始〜仕込み終業、次の枠はその枠の開始から
   //   仕込み終業〜次の枠の開始は数えない（仕込みが次の枠の開始を超えたら、その開始までで数える）
+  //   仕込みだけの人は次の枠が無いので、仕込み終業がランチの開始を過ぎてもそのまま仕込み終業まで数える
   if (req.type !== "custom" && ps.includes("prep")) {
     const others = ps.filter((p) => p !== "prep");
     if (others.length) {
