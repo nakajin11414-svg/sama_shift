@@ -4,6 +4,17 @@ import { WD, PARTS, PART_KEYS, NAVY, LINE, CLOSED_BG, OFFICE, officeSpan, isPart
 import { Card, Tag, DualScroll } from "../ui.jsx";
 import { PrintButton } from "./Print.jsx";
 
+// 表のセルの枠: なるべく1段（長いものは文字を小さく）。事務＋出勤（事ラ＋千デ）だけは「事ラ / 千デ」の2段で＋は付けない
+function ShiftTag({ r }) {
+  const lines = r.type === "office" ? slotShort(r).split("＋") : [slotShort(r)];
+  const longest = Math.max(...lines.map((l) => l.length));
+  return (
+    <Tag s={slotStyle(r)} title={slotText(r)} tight style={longest >= 5 ? { fontSize: 10, letterSpacing: "-0.02em" } : undefined}>
+      {lines.map((l, i) => <span key={i} className="block">{l}</span>)}
+    </Tag>
+  );
+}
+
 export default function PublishedView({ data, days, mk, profile, isManager }) {
   const [preview, setPreview] = useState(false);
   const [focus, setFocus] = useState(null); // {kind:"staff", s} | {kind:"date", k}
@@ -48,7 +59,7 @@ export default function PublishedView({ data, days, mk, profile, isManager }) {
 
   const approved = (sid, k) => { const r = data.requests[sid]?.[k]; return r && r.status === "approved" ? r : null; };
   const staff = data.staffInStore.filter((s) => days.some((d) => approved(s.id, d.k)));
-  const cellW = 42; // 日付の列の最小幅（PCで31日分が横に収まるように）
+  const cellW = 50; // 日付の列の最小幅（「17半-22」が1段に収まる幅）
   const byStaff = (s) => days.map((d) => ({ d, r: approved(s.id, d.k) })).filter((x) => x.r);
   const byDate = (k) => data.staffInStore.map((s) => ({ s, r: approved(s.id, k) })).filter((x) => x.r);
 
@@ -95,8 +106,8 @@ export default function PublishedView({ data, days, mk, profile, isManager }) {
                       const r = approved(s.id, d.k);
                       const col = focus?.kind === "date" && focus.k === d.k;
                       return (
-                        <td key={d.k} className="text-center py-1" style={{ borderBottom: "1px solid #EEF1F3", background: col ? "#E3E9F0" : data.isHoliday(d) && !on ? "#FBF8F8" : undefined }}>
-                          {r && <Tag s={slotStyle(r)} title={slotText(r)}>{slotShort(r)}</Tag>}
+                        <td key={d.k} className="text-center py-1 px-0.5" style={{ borderBottom: "1px solid #EEF1F3", background: col ? "#E3E9F0" : data.isHoliday(d) && !on ? "#FBF8F8" : undefined }}>
+                          {r && <ShiftTag r={r} />}
                         </td>
                       );
                     })}
