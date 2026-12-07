@@ -1356,31 +1356,35 @@ function DayWorkEditor({ data, day, rows, onClose }) {
             {rows.filter(({ s }) => isPartTime(s)).map(({ s, r }) => {
               const w = workOf(r);
               return (
-                <li key={s.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5">
-                  <span className="w-20 truncate">{s.name}</span>
-                  <Tag s={slotStyle(r)}>{slotText(r)}</Tag>
-                  {w ? (
-                    <span className="flex items-center gap-1 ml-auto">
-                      <TimeSelect value={w.start_time} onChange={(x) => setOwnTime(r, "start_time", x)} />〜
-                      <TimeSelect value={w.end_time} onChange={(x) => setOwnTime(r, "end_time", x)} />
-                      <span className="flex items-center gap-0.5 ml-1" title="休憩（自動 = 通しの休憩・仕込みとランチの間から計算）">
-                        休
-                        {own[r.id]?.break_custom ? <>
-                          <span className="inline-flex items-center gap-0.5 rounded px-0.5" style={{ outline: "1px solid #7A4A00" }}>
-                            <TimeSelect value={own[r.id].break_start} onChange={(x) => setOwnBreak(r, "break_start", x)} />〜
-                            <TimeSelect value={own[r.id].break_end} onChange={(x) => setOwnBreak(r, "break_end", x)} />
-                          </span>
-                          <span className="tabular-nums">{w.break_min}分</span>
-                          <button type="button" onClick={() => setOwnBreak(r, null)} className="text-xs underline opacity-70">自動</button>
-                        </> : <>
-                          <span className="tabular-nums opacity-70">自動{w.break_min}分</span>
-                          <button type="button" onClick={() => setOwnBreak(r, "on", null)} className="text-xs underline">時刻で指定</button>
-                        </>}
+                <li key={s.id} className="py-1.5">
+                  {/* 1段目: これまでどおり（名前・枠・始業〜終業・休憩の分数・実働・個別✕） */}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="w-20 truncate">{s.name}</span>
+                    <Tag s={slotStyle(r)}>{slotText(r)}</Tag>
+                    {w ? (
+                      <span className="flex items-center gap-1 ml-auto">
+                        <TimeSelect value={w.start_time} onChange={(x) => setOwnTime(r, "start_time", x)} />〜
+                        <TimeSelect value={w.end_time} onChange={(x) => setOwnTime(r, "end_time", x)} />
+                        <span className="flex items-center gap-0.5 ml-1 tabular-nums" title="休憩（自動 = 通しの休憩・仕込みとランチの間から計算）">
+                          休{own[r.id]?.break_custom ? `${w.break_min}分` : <span className="opacity-70">自動{w.break_min}分</span>}
+                          {!own[r.id]?.break_custom && <button type="button" onClick={() => setOwnBreak(r, "on", null)} className="underline ml-0.5">時刻で指定</button>}
+                        </span>
+                        <span className="tabular-nums w-12 text-right">{fmtHours(workHours(w))}h</span>
                       </span>
-                      <span className="tabular-nums w-12 text-right">{fmtHours(workHours(w))}h</span>
-                    </span>
-                  ) : <span className="ml-auto">−</span>}
-                  {own[r.id] && <button onClick={() => resetOwn(r)} className="px-1.5 rounded" style={{ color: "#7A4A00", border: "1px solid #E2C99A" }} title="この日の時間に戻す">個別 ✕</button>}
+                    ) : <span className="ml-auto">−</span>}
+                    {own[r.id] && <button onClick={() => resetOwn(r)} className="px-1.5 rounded" style={{ color: "#7A4A00", border: "1px solid #E2C99A" }} title="この日の時間に戻す">個別 ✕</button>}
+                  </div>
+                  {/* 2段目: 休憩を時刻で指定したときだけ */}
+                  {w && own[r.id]?.break_custom && (
+                    <div className="flex items-center justify-end gap-1 mt-1">
+                      休憩
+                      <span className="inline-flex items-center gap-0.5 rounded px-0.5" style={{ outline: "1px solid #7A4A00" }}>
+                        <TimeSelect value={own[r.id].break_start} onChange={(x) => setOwnBreak(r, "break_start", x)} />〜
+                        <TimeSelect value={own[r.id].break_end} onChange={(x) => setOwnBreak(r, "break_end", x)} />
+                      </span>
+                      <button type="button" onClick={() => setOwnBreak(r, null)} className="underline opacity-70">自動に戻す</button>
+                    </div>
+                  )}
                 </li>
               );
             })}
