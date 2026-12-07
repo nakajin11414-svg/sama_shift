@@ -1209,33 +1209,29 @@ export function WorkLogView({ data, mk, leadStores = null }) {
   );
 }
 
-// 入力された時刻を "HH:MM" に（"10:04" "10：04" "1004" "10時4分" "10" などを受け付ける。読めなければ null）
-function parseTimeInput(s) {
-  const t = String(s || "").normalize("NFKC").trim();
-  let h, m;
-  const sep = t.match(/^(\d{1,2})\s*(?::|時|\.)\s*(\d{1,2})?\s*分?$/);
-  if (sep) { h = Number(sep[1]); m = Number(sep[2] || 0); }
-  else if (/^\d{1,4}$/.test(t)) { if (t.length <= 2) { h = Number(t); m = 0; } else { h = Number(t.slice(0, -2)); m = Number(t.slice(-2)); } }
-  else return null;
-  return h >= 0 && h <= 23 && m >= 0 && m <= 59 ? `${pad(h)}:${pad(m)}` : null;
-}
-// 時刻の入力（キーボードで直接入力。欄を離れるか Enter で決まる。読めない入力は元に戻す）
+// 時刻の選択（時・分のプルダウン）
+const HOUR_OPTS = Array.from({ length: 18 }, (_, i) => i + 6); // 6〜23時
+const MIN_OPTS = Array.from({ length: 60 }, (_, i) => i);
 function TimeSelect({ value, onChange }) {
-  const [draft, setDraft] = useState(value || "");
-  useEffect(() => { setDraft(value || ""); }, [value]);
-  const commit = () => {
-    const t = parseTimeInput(draft);
-    if (t) { setDraft(t); if (t !== value) onChange(t); } else setDraft(value || "");
-  };
+  const [h, m] = (value || "00:00").split(":").map(Number);
+  const hours = HOUR_OPTS.includes(h) ? HOUR_OPTS : [...HOUR_OPTS, h].sort((a, b) => a - b);
+  const cls = "border rounded px-0.5 py-0.5 bg-white tabular-nums";
   return (
-    <input type="text" inputMode="numeric" value={draft} placeholder="10:00" title="例: 10:04 / 1004"
-      onChange={(e) => setDraft(e.target.value)} onBlur={commit}
-      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
-      className="w-14 border rounded px-1 py-0.5 bg-white tabular-nums text-center" />
+    <span className="inline-flex items-center gap-0.5">
+      <select value={h} onChange={(e) => onChange(`${pad(Number(e.target.value))}:${pad(m)}`)} className={cls}>
+        {hours.map((x) => <option key={x} value={x}>{x}</option>)}
+      </select>:
+      <select value={m} onChange={(e) => onChange(`${pad(h)}:${pad(Number(e.target.value))}`)} className={cls}>
+        {MIN_OPTS.map((x) => <option key={x} value={x}>{pad(x)}</option>)}
+      </select>
+    </span>
   );
 }
 
-const BREAK_MAX = 600; // 個別の休憩: 0〜600分、1分単位で入力
+// 個別の休憩は開始〜終了の時刻で決める（分数はそこから計算）
+const tMin = (t) => { const [h, m] = String(t).split(":").map(Number); return h * 60 + (m || 0); };
+const minT = (n) => `${pad(Math.floor(n / 60) % 24)}:${pad(n % 60)}`;
+const breakLen = (a, b) => Math.max(0, tMin(b) - tMin(a));
 // その日の実働をまとめて入力（終業・通しの休憩・デリバリー担当）＋一人ずつの修正
 function DayWorkEditor({ data, day, rows, onClose }) {
   const W = data.windows;
@@ -1250,7 +1246,10 @@ function DayWorkEditor({ data, day, rows, onClose }) {
   });
   const [own, setOwn] = useState(() => Object.fromEntries(rows.filter(({ r }) => data.logs[r.id]).map(({ r }) => {
     const l = data.logs[r.id];
-    return [r.id, { start_time: hhmm(l.start_time), end_time: hhmm(l.end_time), ...(l.break_custom ? { break_custom: true, break_min: l.break_min } : {}) }];
+    // 時刻が無い個別の休憩（分数だけで保存した分）は、通しの休憩開始から分数ぶんの時刻にして出す
+    const bs = l.break_start ? hhmm(l.break_start) : (saved.work_hours?.break_start || def.break_start);
+    const be = l.break_end ? hhmm(l.break_end) : minT(tMin(bs) + (l.break_min || 0));
+    return [r.id, { start_time: hhmm(l.start_time), end_time: hhmm(l.end_time), ...(l.break_custom ? { break_custom: true, break_start: bs, break_end: be, break_min: breakLen(bs, be) } : {}) }];
   })));
   // デリバリー担当（ランチ・ディナーごと）
   const [dv, setDv] = useState(() => {
@@ -1264,12 +1263,19 @@ function DayWorkEditor({ data, day, rows, onClose }) {
   const setEnd = (p, val) => setV({ ...v, [p]: { ...v[p], end: val }, ...(p === "lunch" && v.break_start === v.lunch.end ? { break_start: val } : {}) });
   const workOf = (r) => autoWork(r, v, W, own[r.id]);
   const setOwnTime = (r, key, val) => { const w = workOf(r); setOwn({ ...own, [r.id]: { ...own[r.id], start_time: w.start_time, end_time: w.end_time, [key]: val } }); };
-  // 休憩を一人ずつ決める（"" = 自動に戻す）
-  const setOwnBreak = (r, val) => {
+  // 休憩を一人ずつ時刻で決める（key: "break_start" / "break_end"、null = 自動に戻す、"on" = 指定を始める）
+  const setOwnBreak = (r, key, val) => {
     const w = workOf(r), cur = { ...own[r.id], start_time: w.start_time, end_time: w.end_time };
-    const n = Math.round(Number(val));
-    if (val === "" || !Number.isFinite(n)) { delete cur.break_custom; delete cur.break_min; }
-    else Object.assign(cur, { break_custom: true, break_min: Math.min(BREAK_MAX, Math.max(0, n)) });
+    if (key === null) { delete cur.break_custom; delete cur.break_start; delete cur.break_end; delete cur.break_min; }
+    else {
+      if (!cur.break_custom) {
+        // 初期値: 通しの休憩開始から、自動の休憩の長さ（無ければ30分）
+        const bs = v.break_start;
+        Object.assign(cur, { break_custom: true, break_start: bs, break_end: minT(tMin(bs) + (w.break_min || 30)) });
+      }
+      if (key !== "on") cur[key] = val;
+      cur.break_min = breakLen(cur.break_start, cur.break_end);
+    }
     setOwn({ ...own, [r.id]: cur });
   };
   const resetOwn = (r) => { const n = { ...own }; delete n[r.id]; setOwn(n); };
@@ -1284,7 +1290,9 @@ function DayWorkEditor({ data, day, rows, onClose }) {
         if (own[r.id]) {
           const o = own[r.id];
           // break_custom は使うとき（今回 true か、前に true だった）だけ送る（0019 を実行していなくても今までどおり保存できる）
-          const bc = o.break_custom || data.logs[r.id]?.break_custom ? { break_custom: !!o.break_custom } : {};
+          //   休憩の時刻（0021）も、個別の休憩を使うときだけ送る
+          const bc = o.break_custom || data.logs[r.id]?.break_custom
+            ? { break_custom: !!o.break_custom, break_start: o.break_custom ? o.break_start : null, break_end: o.break_custom ? o.break_end : null } : {};
           await api.upsertWorkLog({ request_id: r.id, start_time: o.start_time, end_time: o.end_time, break_min: workOf(r).break_min, ...bc, note: null });
         }
         else if (data.logs[r.id]) await api.deleteWorkLog(r.id);
@@ -1342,7 +1350,7 @@ function DayWorkEditor({ data, day, rows, onClose }) {
           </div>
         ))}
 
-        <div className="mt-3 mb-1 text-xs opacity-70">この日働いたアルバイト（早上がり・遅刻は始業・終業を直すと個別扱いになります。休憩が違う人は「休」で分数を選べます）</div>
+        <div className="mt-3 mb-1 text-xs opacity-70">この日働いたアルバイト（早上がり・遅刻は始業・終業を直すと個別扱いになります。休憩が違う人は「時刻で指定」で休憩の開始〜終了を選べます）</div>
         {rows.filter(({ s }) => isPartTime(s)).length === 0 ? <div className="text-xs opacity-60 mb-3">出勤のアルバイトがいません。</div> : (
           <ul className="mb-3 text-xs divide-y" style={{ borderTop: `1px solid ${LINE}`, borderColor: "#EEF1F3" }}>
             {rows.filter(({ s }) => isPartTime(s)).map(({ s, r }) => {
@@ -1357,12 +1365,17 @@ function DayWorkEditor({ data, day, rows, onClose }) {
                       <TimeSelect value={w.end_time} onChange={(x) => setOwnTime(r, "end_time", x)} />
                       <span className="flex items-center gap-0.5 ml-1" title="休憩（自動 = 通しの休憩・仕込みとランチの間から計算）">
                         休
-                        <input type="number" min={0} max={BREAK_MAX} step={1} inputMode="numeric"
-                          value={own[r.id]?.break_custom ? String(own[r.id].break_min) : ""}
-                          placeholder={`自動${autoWork(r, v, W, own[r.id] ? { start_time: w.start_time, end_time: w.end_time } : null)?.break_min ?? 0}`}
-                          onChange={(e) => setOwnBreak(r, e.target.value)}
-                          className="w-16 border rounded px-1 py-0.5 bg-white tabular-nums" style={own[r.id]?.break_custom ? { outline: "1px solid #7A4A00" } : undefined} />分
-                        {own[r.id]?.break_custom && <button type="button" onClick={() => setOwnBreak(r, "")} className="text-xs underline opacity-70">自動</button>}
+                        {own[r.id]?.break_custom ? <>
+                          <span className="inline-flex items-center gap-0.5 rounded px-0.5" style={{ outline: "1px solid #7A4A00" }}>
+                            <TimeSelect value={own[r.id].break_start} onChange={(x) => setOwnBreak(r, "break_start", x)} />〜
+                            <TimeSelect value={own[r.id].break_end} onChange={(x) => setOwnBreak(r, "break_end", x)} />
+                          </span>
+                          <span className="tabular-nums">{w.break_min}分</span>
+                          <button type="button" onClick={() => setOwnBreak(r, null)} className="text-xs underline opacity-70">自動</button>
+                        </> : <>
+                          <span className="tabular-nums opacity-70">自動{w.break_min}分</span>
+                          <button type="button" onClick={() => setOwnBreak(r, "on", null)} className="text-xs underline">時刻で指定</button>
+                        </>}
                       </span>
                       <span className="tabular-nums w-12 text-right">{fmtHours(workHours(w))}h</span>
                     </span>
