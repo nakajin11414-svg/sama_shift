@@ -1228,7 +1228,7 @@ function TimeSelect({ value, onChange }) {
   );
 }
 
-const BREAK_OPTS = Array.from({ length: 25 }, (_, i) => i * 10); // 個別の休憩: 0〜240分、10分刻み
+const BREAK_MAX = 600; // 個別の休憩: 0〜600分、1分単位で入力
 // その日の実働をまとめて入力（終業・通しの休憩・デリバリー担当）＋一人ずつの修正
 function DayWorkEditor({ data, day, rows, onClose }) {
   const W = data.windows;
@@ -1260,7 +1260,9 @@ function DayWorkEditor({ data, day, rows, onClose }) {
   // 休憩を一人ずつ決める（"" = 自動に戻す）
   const setOwnBreak = (r, val) => {
     const w = workOf(r), cur = { ...own[r.id], start_time: w.start_time, end_time: w.end_time };
-    if (val === "") { delete cur.break_custom; delete cur.break_min; } else Object.assign(cur, { break_custom: true, break_min: Number(val) });
+    const n = Math.round(Number(val));
+    if (val === "" || !Number.isFinite(n)) { delete cur.break_custom; delete cur.break_min; }
+    else Object.assign(cur, { break_custom: true, break_min: Math.min(BREAK_MAX, Math.max(0, n)) });
     setOwn({ ...own, [r.id]: cur });
   };
   const resetOwn = (r) => { const n = { ...own }; delete n[r.id]; setOwn(n); };
@@ -1348,12 +1350,12 @@ function DayWorkEditor({ data, day, rows, onClose }) {
                       <TimeSelect value={w.end_time} onChange={(x) => setOwnTime(r, "end_time", x)} />
                       <span className="flex items-center gap-0.5 ml-1" title="休憩（自動 = 通しの休憩・仕込みとランチの間から計算）">
                         休
-                        <select value={own[r.id]?.break_custom ? String(own[r.id].break_min) : ""} onChange={(e) => setOwnBreak(r, e.target.value)}
-                          className="border rounded px-0.5 py-0.5 bg-white tabular-nums" style={own[r.id]?.break_custom ? { outline: "1px solid #7A4A00" } : undefined}>
-                          <option value="">自動（{autoWork(r, v, W, own[r.id] ? { start_time: w.start_time, end_time: w.end_time } : null)?.break_min ?? 0}分）</option>
-                          {[...new Set([...BREAK_OPTS, ...(own[r.id]?.break_custom ? [own[r.id].break_min] : [])])].sort((a, b) => a - b)
-                            .map((m) => <option key={m} value={m}>{m}分</option>)}
-                        </select>
+                        <input type="number" min={0} max={BREAK_MAX} step={1} inputMode="numeric"
+                          value={own[r.id]?.break_custom ? String(own[r.id].break_min) : ""}
+                          placeholder={`自動${autoWork(r, v, W, own[r.id] ? { start_time: w.start_time, end_time: w.end_time } : null)?.break_min ?? 0}`}
+                          onChange={(e) => setOwnBreak(r, e.target.value)}
+                          className="w-16 border rounded px-1 py-0.5 bg-white tabular-nums" style={own[r.id]?.break_custom ? { outline: "1px solid #7A4A00" } : undefined} />分
+                        {own[r.id]?.break_custom && <button type="button" onClick={() => setOwnBreak(r, "")} className="text-xs underline opacity-70">自動</button>}
                       </span>
                       <span className="tabular-nums w-12 text-right">{fmtHours(workHours(w))}h</span>
                     </span>
