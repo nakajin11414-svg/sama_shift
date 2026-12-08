@@ -114,7 +114,7 @@ function Shell({ profile }) {
         : !data.store && mode !== "manager" && !mode.startsWith("manual") ? <div className="p-6 text-sm">店舗がまだ登録されていません。管理者が「管理者 → 店舗」から登録してください。</div>
         : mode === "staff" ? <StaffView data={data} days={days} profile={profile} />
         : mode === "manager" && isManager ? <ManagerView data={data} days={days} mk={mk} profile={profile} />
-        : mode === "worklog" && isLead ? <div className="p-4 mx-auto max-w-6xl"><WorkLogView data={data} mk={mk} leadStores={leadStores} /></div>
+        : mode === "worklog" && isLead ? <div className="p-4 mx-auto"><WorkLogView data={data} mk={mk} leadStores={leadStores} /></div>
         : mode === "news" ? <AnnouncementsView data={data} profile={profile} isManager={isManager} />
         : mode === "manual-manager" && isManager ? <ManualView kind="manager" />
         : mode === "manual-staff" ? <ManualView kind="staff" />

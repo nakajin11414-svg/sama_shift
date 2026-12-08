@@ -11,7 +11,7 @@ export default function ManagerView(props) {
   const tabs = [["approve", "シフト管理"], ["changes", `変更依頼${changes ? `（${changes}）` : ""}`], ["worklog", "実働時間"], ["roster", `スタッフ名簿${pending ? `（登録待ち ${pending}）` : ""}`], ["stores", "店舗・基準人数"]];
   return (
     // シフト管理は月の表を31日分並べるので、PCでは画面の横幅いっぱいに使う
-    <div className={`p-4 mx-auto ${tab === "approve" ? "" : "max-w-6xl"}`}>
+    <div className="p-4 mx-auto">
       <div className="flex flex-wrap gap-1 mb-4 text-sm">
         {tabs.map(([k, l]) => (
           <button key={k} onClick={() => setTab(k)} className="px-3 py-1.5 rounded"
