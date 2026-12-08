@@ -8,7 +8,7 @@ export default function ManagerView(props) {
   const [tab, setTab] = useState("approve");
   const pending = props.data.profiles.filter((p) => p.role === "pending").length;
   const changes = props.data.changes.filter((c) => c.status === "pending").length;
-  const tabs = [["approve", "シフト管理"], ["changes", `変更依頼${changes ? `（${changes}）` : ""}`], ["worklog", "実働時間"], ["roster", `スタッフ名簿${pending ? `（登録待ち ${pending}）` : ""}`], ["stores", "店舗・基準人数"]];
+  const tabs = [["approve", "シフト管理"], ["changes", `変更依頼${changes ? `（${changes}）` : ""}`], ["worklog", "実働時間"], ["roster", `スタッフ名簿${pending ? `（登録待ち ${pending}）` : ""}`], ["stores", "店舗設定"]];
   return (
     // シフト管理は月の表を31日分並べるので、PCでは画面の横幅いっぱいに使う
     <div className="p-4 mx-auto">
