@@ -1232,6 +1232,8 @@ function TimeSelect({ value, onChange }) {
 const tMin = (t) => { const [h, m] = String(t).split(":").map(Number); return h * 60 + (m || 0); };
 const minT = (n) => `${pad(Math.floor(n / 60) % 24)}:${pad(n % 60)}`;
 const breakLen = (a, b) => Math.max(0, tMin(b) - tMin(a));
+// 実働入力の一人ずつの行の列: 名前｜枠｜始業〜終業｜休憩｜実働
+const WORK_ROW_COLS = "4.5rem minmax(0, 7.5rem) max-content 1fr 2.75rem";
 // その日の実働をまとめて入力（終業・通しの休憩・デリバリー担当）＋一人ずつの修正
 function DayWorkEditor({ data, day, rows, onClose }) {
   const W = data.windows;
@@ -1316,7 +1318,7 @@ function DayWorkEditor({ data, day, rows, onClose }) {
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center p-4" style={{ background: "rgba(31,42,68,.4)" }} onClick={onClose}>
-      <Card className="p-4 w-[34rem] max-w-full text-sm max-h-full overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+      <Card className="p-4 w-[40rem] max-w-full text-sm max-h-full overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <div className="font-medium mb-3">{fmt(day.k)} の実働</div>
 
         {PART_KEYS.map((p) => (
@@ -1356,35 +1358,32 @@ function DayWorkEditor({ data, day, rows, onClose }) {
             {rows.filter(({ s }) => isPartTime(s)).map(({ s, r }) => {
               const w = workOf(r);
               return (
-                <li key={s.id} className="py-1.5">
-                  {/* 1段目: これまでどおり（名前・枠・始業〜終業・休憩の分数・実働・個別✕） */}
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="w-20 truncate">{s.name}</span>
-                    <Tag s={slotStyle(r)}>{slotText(r)}</Tag>
-                    {w ? (
-                      <span className="flex items-center gap-1 ml-auto">
-                        <TimeSelect value={w.start_time} onChange={(x) => setOwnTime(r, "start_time", x)} />〜
-                        <TimeSelect value={w.end_time} onChange={(x) => setOwnTime(r, "end_time", x)} />
-                        <span className="flex items-center gap-0.5 ml-1 tabular-nums" title="休憩（自動 = 通しの休憩・仕込みとランチの間から計算）">
-                          休{own[r.id]?.break_custom ? `${w.break_min}分` : <span className="opacity-70">自動{w.break_min}分</span>}
-                          {!own[r.id]?.break_custom && <button type="button" onClick={() => setOwnBreak(r, "on", null)} className="underline ml-0.5">時刻で指定</button>}
-                        </span>
-                        <span className="tabular-nums w-12 text-right">{fmtHours(workHours(w))}h</span>
-                      </span>
-                    ) : <span className="ml-auto">−</span>}
-                    {own[r.id] && <button onClick={() => resetOwn(r)} className="px-1.5 rounded" style={{ color: "#7A4A00", border: "1px solid #E2C99A" }} title="この日の時間に戻す">個別 ✕</button>}
-                  </div>
-                  {/* 2段目: 休憩を時刻で指定したときだけ */}
-                  {w && own[r.id]?.break_custom && (
-                    <div className="flex items-center justify-end gap-1 mt-1">
-                      休憩
-                      <span className="inline-flex items-center gap-0.5 rounded px-0.5" style={{ outline: "1px solid #7A4A00" }}>
+                // 列をそろえる: 名前（下に個別）｜枠｜始業〜終業｜休憩｜実働。休憩を時刻で指定したときだけ2段目（始業〜終業の真下）
+                <li key={s.id} className="py-1.5 grid items-center gap-x-2 gap-y-1" style={{ gridTemplateColumns: WORK_ROW_COLS }}>
+                  <span className="min-w-0" style={{ gridRow: own[r.id]?.break_custom ? "span 2" : undefined }}>
+                    <span className="block truncate">{s.name}</span>
+                    {own[r.id] && <button onClick={() => resetOwn(r)} className="mt-0.5 px-1 rounded text-[10px] leading-tight" style={{ color: "#7A4A00", border: "1px solid #E2C99A" }} title="押すとこの日の時間に戻す">個別</button>}
+                  </span>
+                  <span className="min-w-0"><Tag s={slotStyle(r)}>{slotText(r)}</Tag></span>
+                  {w ? <>
+                    <span className="flex items-center gap-1 whitespace-nowrap">
+                      <TimeSelect value={w.start_time} onChange={(x) => setOwnTime(r, "start_time", x)} />〜
+                      <TimeSelect value={w.end_time} onChange={(x) => setOwnTime(r, "end_time", x)} />
+                    </span>
+                    <span className="flex items-center gap-1 tabular-nums whitespace-nowrap" title="休憩（自動 = 通しの休憩・仕込みとランチの間から計算）">
+                      休{own[r.id]?.break_custom ? `${w.break_min}分` : <span className="opacity-70">自動{w.break_min}分</span>}
+                      {!own[r.id]?.break_custom && <button type="button" onClick={() => setOwnBreak(r, "on", null)} className="underline">時刻で指定</button>}
+                    </span>
+                    <span className="tabular-nums text-right">{fmtHours(workHours(w))}h</span>
+                    {own[r.id]?.break_custom && <>
+                      <span className="text-right opacity-70" style={{ gridColumn: 2 }}>休憩</span>
+                      <span className="flex items-center gap-1 whitespace-nowrap rounded" style={{ gridColumn: 3, outline: "1px solid #7A4A00", outlineOffset: 1 }}>
                         <TimeSelect value={own[r.id].break_start} onChange={(x) => setOwnBreak(r, "break_start", x)} />〜
                         <TimeSelect value={own[r.id].break_end} onChange={(x) => setOwnBreak(r, "break_end", x)} />
                       </span>
-                      <button type="button" onClick={() => setOwnBreak(r, null)} className="underline opacity-70">自動に戻す</button>
-                    </div>
-                  )}
+                      <button type="button" onClick={() => setOwnBreak(r, null)} className="justify-self-start underline opacity-70" style={{ gridColumn: 4 }}>自動に戻す</button>
+                    </>}
+                  </> : <span style={{ gridColumn: "3 / -1" }} className="text-right">−</span>}
                 </li>
               );
             })}
