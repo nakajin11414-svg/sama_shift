@@ -4,6 +4,7 @@
 //   kind: "publish" { store_id, month }      … シフト公開をその店舗のスタッフに知らせる
 //   kind: "recruit" { store_id, month, lines? } … その月の募集中の日（今日以降）をその店舗のスタッフに知らせる
 //                                              lines = 「11/3(月) ディナーあと1人」のような行（なければ日付だけ）
+//   kind: "deadline" { store_id, month }     … その月のシフト希望の締切をその店舗のスタッフに知らせる（入力のお願い）
 //   kind: "check" {}                         … 送らずに友だち追加の状況だけ確認する
 // ■ 管理者宛て（スタッフ本人が呼ぶ。管理者通知を受け取る設定の管理者に送る。呼んだ本人には送らない）
 //   kind: "change_request" { ids }           … 送った変更依頼（本人のもの・確認待ちのみ）を知らせる
@@ -51,7 +52,7 @@ const slotText = (r: any) =>
   : ["prep", "lunch", "dinner"].filter((p) => (r.parts ?? []).includes(p)).map((p) => PART_LABEL[p]).join("＋").replace("ランチ＋ディナー", "通し") || "？";
 // 日本時間の今日 "YYYY-MM-DD"
 const todayJst = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
-const MANAGER_KINDS = ["announcement", "publish", "recruit", "check"];
+const MANAGER_KINDS = ["announcement", "publish", "recruit", "deadline", "check"];
 const STAFF_KINDS = ["change_request", "recruit_wish"];
 
 // 友だち追加しているか（プロフィールが取れれば追加済み、404 なら未追加・ブロック）
@@ -164,6 +165,16 @@ Deno.serve(async (req) => {
         const nImg = media.filter((m: { type?: string }) => m.type !== "video").length, nVid = media.length - nImg;
         text += `\n\n（${[nImg && `画像${nImg}件`, nVid && `動画${nVid}件`].filter(Boolean).join("・")}があります。アプリのお知らせで確認してください）`;
       }
+    } else if (kind === "deadline") {
+      if (!body.store_id || !body.month) return json({ error: "store_id と month が必要です" }, 400);
+      const sName = await storeNameOf(body.store_id);
+      if (!sName) return json({ error: "店舗が見つかりません" }, 404);
+      const { data: ms, error } = await admin.from("month_settings").select("deadline").eq("store_id", body.store_id).eq("month", body.month).maybeSingle();
+      if (error) return json({ error: "締切の取得に失敗しました", detail: error.message }, 500);
+      if (!ms?.deadline) return json({ error: "締切が設定されていません" }, 400);
+      const [y, m] = String(body.month).split("-").map(Number);
+      storeId = body.store_id;
+      text = `【シフト希望のお願い】${sName}\n${fmtDate(ms.deadline)}までに${y}年${m}月分のシフト希望の入力を${APP_URL ? "以下のURLから" : "アプリから"}お願いします。`;
     } else if (kind === "publish") {
       if (!body.store_id || !body.month) return json({ error: "store_id と month が必要です" }, 400);
       const { data: st } = await admin.from("stores").select("name").eq("id", body.store_id).maybeSingle();

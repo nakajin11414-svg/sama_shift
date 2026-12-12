@@ -692,6 +692,14 @@ function ApproveView({ data, days, mk }) {
     await api.setPublished(data.store.id, mk, on);
     if (on && confirm("公開しました。スタッフにLINEで知らせますか？")) await notifyPublish();
   };
+  // 締切をLINEで知らせる（シフト希望の入力のお願い）
+  const notifyDeadline = async () => {
+    const [y, m] = mk.split("-").map(Number);
+    if (!confirm(`${data.store.name} のスタッフに、LINEで次のように送りますか？\n\n【シフト希望のお願い】${data.store.name}\n${fmt(data.deadline)}までに${y}年${m}月分のシフト希望の入力を以下のURLからお願いします。`)) return;
+    setNotifying(true);
+    try { alert(notifyResult(await api.lineNotify({ kind: "deadline", store_id: data.store.id, month: mk }))); }
+    catch { /* lineNotify が alert 済み */ } finally { setNotifying(false); }
+  };
   // LINEで知らせる: 今日以降の募集中の日がある店舗ごとに、その店舗のスタッフへ送る
   const t0 = new Date();
   const today = `${t0.getFullYear()}-${pad(t0.getMonth() + 1)}-${pad(t0.getDate())}`;
@@ -744,6 +752,7 @@ function ApproveView({ data, days, mk }) {
           {data.deadline && <span style={{ color: data.deadlinePassed ? RED : undefined }}>{data.deadlinePassed ? "締切済み" : "まで受付"}</span>}
           {data.deadline && <button onClick={() => api.setDeadline(S.id, mk, null)} className="underline opacity-60">解除</button>}
         </label>
+        {data.deadline && !data.deadlinePassed && <Btn disabled={notifying} onClick={notifyDeadline}>{notifying ? "送信中…" : "LINEで締切を知らせる"}</Btn>}
         <span className="ml-auto" />
         {data.published && <Btn disabled={notifying} onClick={() => confirm(`${S.name} のスタッフに、${mk.replace("-", "年")}月分のシフト公開をLINEで知らせますか？`) && notifyPublish()}>{notifying ? "送信中…" : "LINEで公開を知らせる"}</Btn>}
         <Btn tone={data.published ? "ghost" : "primary"} onClick={togglePublish}>
