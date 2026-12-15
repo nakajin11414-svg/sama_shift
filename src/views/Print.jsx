@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { WD, PARTS, PART_KEYS, LINE, slotShort, shortHasStore } from "../lib/util.js";
 import { Btn } from "../ui.jsx";
 
@@ -10,13 +10,15 @@ export function PrintButton({ stores, days, mk, kind, small }) {
   const [sel, setSel] = useState(""); // "" = すべての店舗
   const [job, setJob] = useState(null); // 印刷中の店舗リスト
   useEffect(() => { if (sel && !stores.some((D) => D.store.id === sel)) setSel(""); });
-  useEffect(() => {
-    if (!job) return;
-    const done = () => setJob(null);
+  // Safari などはクリック処理の外（setTimeout 等）から window.print() を呼ぶと
+  // 「自動印刷」とみなしてブロックするため、クリック処理の中で同期的に描画→印刷する
+  const doPrint = () => {
+    const list = stores.filter((D) => !sel || D.store.id === sel);
+    const done = () => { window.removeEventListener("afterprint", done); setJob(null); };
     window.addEventListener("afterprint", done);
-    const t = setTimeout(() => window.print(), 50); // 描画してから印刷画面を開く
-    return () => { clearTimeout(t); window.removeEventListener("afterprint", done); };
-  }, [job]);
+    flushSync(() => setJob(list)); // 印刷用の表をすぐ DOM に出す
+    window.print();
+  };
   if (!stores.length) return null;
   const label = kind === "wish" ? "印刷" : "印刷";
   return (
@@ -28,7 +30,7 @@ export function PrintButton({ stores, days, mk, kind, small }) {
           {stores.map((D) => <option key={D.store.id} value={D.store.id}>{D.store.name}</option>)}
         </select>
       )}
-      <Btn small={small} onClick={() => setJob(stores.filter((D) => !sel || D.store.id === sel))}>{label}</Btn>
+      <Btn small={small} onClick={doPrint}>{label}</Btn>
       {job && createPortal(
         <div className="print-area">
           {job.map((D) => <PrintSheet key={D.store.id} D={D} days={days} mk={mk} kind={kind} />)}
