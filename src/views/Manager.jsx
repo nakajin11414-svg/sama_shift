@@ -158,7 +158,6 @@ function ShiftSwapView({ data, days }) {
   const S = data.store;
   const [k, setK] = useState(null); // 選んだ日付
   const [swapId, setSwapId] = useState(null); // 変更中の出勤（requests.id）
-  const [busy, setBusy] = useState(false);
   useEffect(() => { setK(null); setSwapId(null); }, [S.id, days[0].k]);
   const isOn = (r) => r && r.status === "approved" && r.type !== "off";
   const workersOf = (d) => data.staffInStore.map((s) => ({ s, r: data.requests[s.id]?.[d.k] })).filter((x) => isOn(x.r));
@@ -178,14 +177,6 @@ function ShiftSwapView({ data, days }) {
     else if (sh?.status === "pending") { note = `${data.storeName(sh.store_id)}に希望あり`; rank = 1; }
     return { s, note, rank, warn };
   }).sort((a, b) => a.rank - b.rank);
-
-  const doSwap = async (from, r, c) => {
-    const msg = `${fmt(r.date)} ${S.name}（${slotText(r)}）\n${from.name} さん → ${c.s.name} さん に変更しますか？\n${from.name} さんは休みになります。`
-      + (c.warn ? `\n\n※ ${c.s.name} さんは${c.warn}。` : "");
-    if (!confirm(msg)) return;
-    setBusy(true);
-    try { await api.swapShift(r, c.s.id); setSwapId(null); } finally { setBusy(false); }
-  };
 
   return (
     <div className="max-w-3xl">
@@ -220,27 +211,105 @@ function ShiftSwapView({ data, days }) {
                     <Tag s={slotStyle(r)}>{slotText(r)}</Tag>
                     <span className="ml-auto"><Btn small tone={swapId === r.id ? undefined : "primary"} onClick={() => setSwapId(swapId === r.id ? null : r.id)}>{swapId === r.id ? "やめる" : "変更"}</Btn></span>
                   </div>
-                  {swapId === r.id && (
-                    <div className="mt-2 p-2 rounded" style={{ background: "#F4F6F8" }}>
-                      <div className="text-xs opacity-70 mb-1">{s.name} さんの代わりに出勤する人を選んでください（同じ枠「{slotText(r)}」で出勤になります）</div>
-                      <div className="flex flex-col gap-1">
-                        {candidates(day).map((c) => (
-                          <button key={c.s.id} disabled={busy} onClick={() => doSwap(s, r, c)}
-                            className="flex items-center gap-2 text-left px-2 py-1.5 rounded bg-white disabled:opacity-40" style={{ border: `1px solid ${LINE}` }}>
-                            <span className="w-28 truncate">{c.s.name}<span className="ml-1 text-xs opacity-60">{POSITIONS[c.s.position]}</span></span>
-                            <span className="text-xs" style={{ color: c.warn ? RED : c.rank === 0 ? "#0F3A24" : undefined, opacity: c.note ? 1 : 0.5 }}>{c.note || "予定なし"}</span>
-                          </button>
-                        ))}
-                        {candidates(day).length === 0 && <div className="text-xs opacity-60">代わりに出勤できる人がいません。</div>}
-                      </div>
-                    </div>
-                  )}
+                  {swapId === r.id && <SwapEditor data={data} s={s} r={r} candidates={candidates(day)} onDone={() => setSwapId(null)} />}
                 </li>
               ))}
             </ul>
           )}
         </Card>
       )}
+    </div>
+  );
+}
+
+// 1件の出勤（s さんの r）を代わりの人たちに分けて渡す
+//   例: 友隆 通し → 中島 ランチ ＋ 由理子 18:00〜22:00（友隆は休み、または一部を残す）
+function SwapEditor({ data, s, r, candidates, onDone }) {
+  const [drafts, setDrafts] = useState([]); // 代わりの人: [{ c: 候補, slot }]
+  const [pick, setPick] = useState(null); // 枠を選んでいる人のスタッフid
+  const [keep, setKeep] = useState(null); // 元の人に残す枠（null なら休み）
+  const [keepEdit, setKeepEdit] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const rest = candidates.filter((c) => !drafts.some((x) => x.c.s.id === c.s.id));
+  // 枠の初期値は元の出勤と同じ（事務は運営・社員だけ）
+  const prefill = (who) => (r.type === "office" && !canOffice(who) ? null : r);
+  const setDraft = (c, slot) => setDrafts((ds) => (ds.some((x) => x.c.s.id === c.s.id) ? ds.map((x) => (x.c.s.id === c.s.id ? { c, slot } : x)) : [...ds, { c, slot }]));
+  const editor = (who, init, label, onSave) => (
+    <SlotEditor key={who.id} r={init} windows={data.windows} all office={canOffice(who)} saveLabel={label} onSave={onSave} onDone={() => setPick(null)} />
+  );
+
+  const save = async () => {
+    const lines = [
+      `${fmt(r.date)} ${data.store.name}`,
+      `${s.name}（${slotText(r)}）→ ${keep ? slotText(keep) : "休み"}`,
+      ...drafts.map((x) => `${x.c.s.name} → ${slotText(x.slot)}`),
+    ];
+    const warns = drafts.filter((x) => x.c.warn).map((x) => `※ ${x.c.s.name} さんは${x.c.warn}。`);
+    if (!confirm(`この内容で変更しますか？\n\n${lines.join("\n")}${warns.length ? `\n\n${warns.join("\n")}` : ""}`)) return;
+    setBusy(true);
+    try { await api.splitShift(r, drafts.map((x) => ({ staffId: x.c.s.id, slot: x.slot })), keep); onDone(); } finally { setBusy(false); }
+  };
+
+  const row = "flex flex-wrap items-center gap-2 px-2 py-1.5 rounded bg-white";
+  return (
+    <div className="mt-2 p-2 rounded text-sm flex flex-col gap-2" style={{ background: "#F4F6F8" }}>
+      {/* 元の人 */}
+      <div>
+        <div className="text-xs opacity-70 mb-1">{s.name} さん（今: {slotText(r)}）</div>
+        <div className={row} style={{ border: `1px solid ${LINE}` }}>
+          <span className="w-28 truncate">{s.name}</span>
+          {keep ? <Tag s={slotStyle(keep)}>{slotText(keep)}</Tag> : <Tag s={STATUS.rejected}>休み</Tag>}
+          <span className="ml-auto flex gap-1">
+            {keep && <Btn small onClick={() => { setKeep(null); setKeepEdit(false); }}>休みにする</Btn>}
+            <Btn small onClick={() => setKeepEdit(!keepEdit)}>{keep ? "枠を変える" : "一部残す"}</Btn>
+          </span>
+          {keepEdit && <SlotEditor r={keep || r} windows={data.windows} all office={canOffice(s)} saveLabel="この枠で残す"
+            onSave={(slot) => setKeep(slot)} onDone={() => setKeepEdit(false)} />}
+        </div>
+      </div>
+
+      {/* 代わりの人（決めた分） */}
+      {drafts.length > 0 && (
+        <div>
+          <div className="text-xs opacity-70 mb-1">代わりに出勤する人</div>
+          <div className="flex flex-col gap-1">
+            {drafts.map(({ c, slot }) => (
+              <div key={c.s.id} className={row} style={{ border: `1px solid ${NAVY}` }}>
+                <span className="w-28 truncate">{c.s.name}</span>
+                <Tag s={slotStyle(slot)}>{slotText(slot)}</Tag>
+                {c.warn && <span className="text-xs" style={{ color: RED }}>{c.note}</span>}
+                <span className="ml-auto flex gap-1">
+                  <Btn small onClick={() => setPick(pick === c.s.id ? null : c.s.id)}>枠を変える</Btn>
+                  <Btn small onClick={() => setDrafts((ds) => ds.filter((x) => x.c.s.id !== c.s.id))}>外す</Btn>
+                </span>
+                {pick === c.s.id && editor(c.s, slot, "この枠にする", (sl) => setDraft(c, sl))}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 候補 */}
+      <div>
+        <div className="text-xs opacity-70 mb-1">代わりの人を追加（押して枠を選ぶ。何人でも分けられます）</div>
+        <div className="flex flex-col gap-1">
+          {rest.map((c) => (
+            <div key={c.s.id} className={row} style={{ border: `1px solid ${LINE}` }}>
+              <button onClick={() => setPick(pick === c.s.id ? null : c.s.id)} className="flex flex-1 items-center gap-2 text-left">
+                <span className="w-28 truncate">{c.s.name}<span className="ml-1 text-xs opacity-60">{POSITIONS[c.s.position]}</span></span>
+                <span className="text-xs" style={{ color: c.warn ? RED : c.rank === 0 ? "#0F3A24" : undefined, opacity: c.note ? 1 : 0.5 }}>{c.note || "予定なし"}</span>
+              </button>
+              {pick === c.s.id && editor(c.s, prefill(c.s), "追加", (sl) => setDraft(c, sl))}
+            </div>
+          ))}
+          {rest.length === 0 && <div className="text-xs opacity-60">追加できる人がいません。</div>}
+        </div>
+      </div>
+
+      <div className="flex gap-1 justify-end">
+        <Btn small tone="primary" disabled={busy || (!drafts.length && !keep)} onClick={save}>この内容で変更</Btn>
+        <Btn small onClick={onDone}>やめる</Btn>
+      </div>
     </div>
   );
 }
@@ -279,14 +348,15 @@ function slotChoices(orig, windows) {
 }
 
 // r = 既存の希望（null なら社員・運営の出勤を新しく追加）。office = 運営・社員（全部の枠と事務を選べる）
-function SlotEditor({ r, windows, office, onSave, onDone }) {
+// all = 希望に関係なく全部の枠・時間を選べる（シフト変更で使う。事務は office のときだけ）
+function SlotEditor({ r, windows, office, all, saveLabel, onSave, onDone }) {
   const base = r || { type: "parts", parts: [] };
   const orig = base.desired || base; // スタッフの元の希望
   // 運営・社員は希望に関係なく全部の枠を選べる。アルバイトは希望の範囲内だけ
-  const { allowed, segments } = slotChoices(office ? { type: "parts", parts: PART_KEYS } : orig, windows);
-  const officeWish = !office && orig.type === "office"; // （念のため）事務の希望なら事務だけ
+  const { allowed, segments } = slotChoices(office || all ? { type: "parts", parts: PART_KEYS } : orig, windows);
+  const officeWish = !office && !all && orig.type === "office"; // （念のため）事務の希望なら事務だけ
   // mode: "parts"（枠を選ぶ）／ "custom"（時間指定）／ "office"（事務。運営・社員のみ）
-  const [mode, setMode] = useState(base.type === "office" || officeWish ? "office" : base.type === "custom" || !allowed.length ? "custom" : "parts");
+  const [mode, setMode] = useState((base.type === "office" && (office || !all)) || officeWish ? "office" : base.type === "custom" || !allowed.length ? "custom" : "parts");
   // 選んだ枠。時間指定のときは「一緒に入れる枠」になる（例: ランチ＋19時〜ディナー終わり）
   const [parts, setParts] = useState(() => new Set(base.type === "parts" ? (base.parts || []).filter((p) => allowed.includes(p)) : base.type === "custom" ? customParts(base) : []));
   const togglePart = (p) => { if (mode === "office") setMode("parts"); setParts((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n; }); };
@@ -388,12 +458,12 @@ function SlotEditor({ r, windows, office, onSave, onDone }) {
         </span>
       )}
       <span className="ml-auto flex gap-1">
-        <Btn small tone="primary" disabled={busy} onClick={save}>この内容で出勤</Btn>
+        <Btn small tone="primary" disabled={busy} onClick={save}>{saveLabel || "この内容で出勤"}</Btn>
         <Btn small onClick={onDone}>やめる</Btn>
       </span>
       {mode === "custom" && <div className="w-full opacity-60">時間指定のときに枠も選ぶと「枠＋時間指定」で出勤になります（例: ランチ＋19:00〜ディナー終わり → 表示「ラ＋19-22」）</div>}
       <div className="w-full opacity-60">
-        {office ? "運営・社員は希望に関係なくすべての枠を選べます。「事務」は通し・ランチ・ディナーを選べ、残りの時間に同じ店舗で出勤する枠も付けられます。事務の部分は各枠の人数に数えません"
+        {all ? "すべての枠・時間から選べます" : office ? "運営・社員は希望に関係なくすべての枠を選べます。「事務」は通し・ランチ・ディナーを選べ、残りの時間に同じ店舗で出勤する枠も付けられます。事務の部分は各枠の人数に数えません"
           : `希望（${slotText(orig)}）の範囲内で選べます`}
       </div>
     </div>
