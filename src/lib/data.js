@@ -273,6 +273,16 @@ export const api = {
     check(await supabase.from("requests").delete().eq("staff_id", r.staff_id).eq("store_id", storeId).eq("date", r.date));
     check(await supabase.from("requests").update({ ...slot, store_id: storeId, status: "approved", desired: r.type === "off" ? null : desiredFor(r, slot) }).eq("id", r.id));
   },
+  // シフト変更: r（出勤）を別の人に代わってもらう。代わりの人に同じ店舗・同じ枠の出勤を入れ、元の人は休みにする
+  async swapShift(r, toStaffId) {
+    check(await supabase.from("requests").upsert({
+      staff_id: toStaffId, store_id: r.store_id, date: r.date, type: r.type, parts: r.parts || [],
+      start_time: r.start_time, end_time: r.end_time, desired: null, status: "approved",
+    }, { onConflict: "staff_id,date,store_id" }));
+    // 元の人の個別の実働入力は出勤でなくなるので消す
+    check(await supabase.from("work_logs").delete().eq("request_id", r.id));
+    check(await supabase.from("requests").update({ status: "rejected" }).eq("id", r.id));
+  },
   // 戻す: 枠を変えていたら元の希望に戻して未定にする
   async resetRequest(r) {
     check(await supabase.from("requests").update(r.desired ? { ...r.desired, desired: null, status: "pending" } : { status: "pending" }).eq("id", r.id));

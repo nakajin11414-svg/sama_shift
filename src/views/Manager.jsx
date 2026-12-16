@@ -8,7 +8,7 @@ export default function ManagerView(props) {
   const [tab, setTab] = useState("approve");
   const pending = props.data.profiles.filter((p) => p.role === "pending").length;
   const changes = props.data.changes.filter((c) => c.status === "pending").length;
-  const tabs = [["approve", "シフト管理"], ["changes", `変更依頼${changes ? `（${changes}）` : ""}`], ["worklog", "実働時間"], ["roster", `スタッフ名簿${pending ? `（登録待ち ${pending}）` : ""}`], ["stores", "店舗設定"]];
+  const tabs = [["approve", "シフト管理"], ["swap", "シフト変更"], ["changes", `変更依頼${changes ? `（${changes}）` : ""}`], ["worklog", "実働時間"], ["roster", `スタッフ名簿${pending ? `（登録待ち ${pending}）` : ""}`], ["stores", "店舗設定"]];
   return (
     // シフト管理は月の表を31日分並べるので、PCでは画面の横幅いっぱいに使う
     <div className="p-4 mx-auto">
@@ -20,6 +20,7 @@ export default function ManagerView(props) {
       </div>
       {!props.data.store && tab !== "stores" ? <div className="text-sm">まず「店舗・基準人数」で店舗を登録してください。</div>
         : tab === "approve" ? <ApproveView {...props} />
+        : tab === "swap" ? <ShiftSwapView {...props} />
         : tab === "changes" ? <ChangesView {...props} />
         : tab === "worklog" ? <WorkLogView {...props} />
         : tab === "roster" ? <RosterView {...props} />
@@ -147,6 +148,100 @@ function EmployeeDaysOff({ data, days, mk }) {
         </div>
       )}
     </Card>
+  );
+}
+
+// ---------- シフト変更 ----------
+// 日付を押すとその日にこの店舗で出勤の人が出る。「変更」で代わりの人を選ぶと、
+// 代わりの人に同じ枠の出勤が入り、元の人は休みになる
+function ShiftSwapView({ data, days }) {
+  const S = data.store;
+  const [k, setK] = useState(null); // 選んだ日付
+  const [swapId, setSwapId] = useState(null); // 変更中の出勤（requests.id）
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setK(null); setSwapId(null); }, [S.id, days[0].k]);
+  const isOn = (r) => r && r.status === "approved" && r.type !== "off";
+  const workersOf = (d) => data.staffInStore.map((s) => ({ s, r: data.requests[s.id]?.[d.k] })).filter((x) => isOn(x.r));
+  const day = k && days.find((d) => d.k === k);
+  const workers = day ? workersOf(day) : [];
+
+  // 代わりの候補: この店舗でその日に出勤していない人。希望を出している人を先に並べる
+  const candidates = (d) => data.staffInStore.filter((s) => !isOn(data.requests[s.id]?.[d.k])).map((s) => {
+    const mine = data.requests[s.id]?.[d.k];
+    const sh = data.sharedOf(s.id, d.k);
+    let note = "", rank = 1, warn = null;
+    if (mine?.type === "off") { note = "休み希望"; rank = 3; warn = "休み希望を出しています"; }
+    else if (mine?.status === "pending") { note = `希望あり（${slotText(mine)}）`; rank = 0; }
+    else if (mine?.status === "rejected") { note = "休み"; rank = 2; }
+    else if (sh && sh.type === "off") { note = `休み希望（${data.storeName(sh.store_id)}）`; rank = 3; warn = "休み希望を出しています"; }
+    else if (isOn(sh)) { note = `${data.storeName(sh.store_id)}で出勤（${slotText(sh)}）`; rank = 4; warn = `${data.storeName(sh.store_id)}で出勤（${slotText(sh)}）になっています`; }
+    else if (sh?.status === "pending") { note = `${data.storeName(sh.store_id)}に希望あり`; rank = 1; }
+    return { s, note, rank, warn };
+  }).sort((a, b) => a.rank - b.rank);
+
+  const doSwap = async (from, r, c) => {
+    const msg = `${fmt(r.date)} ${S.name}（${slotText(r)}）\n${from.name} さん → ${c.s.name} さん に変更しますか？\n${from.name} さんは休みになります。`
+      + (c.warn ? `\n\n※ ${c.s.name} さんは${c.warn}。` : "");
+    if (!confirm(msg)) return;
+    setBusy(true);
+    try { await api.swapShift(r, c.s.id); setSwapId(null); } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="max-w-3xl">
+      <Card className="p-3 mb-4">
+        <div className="text-xs opacity-60 mb-2">日付を押すと、その日に{S.name}で出勤の人が出ます。「変更」で代わりの人を選べます。</div>
+        <div className="grid grid-cols-7 gap-1 text-center text-xs">
+          {WD.map((w, i) => <div key={w} className="py-1" style={{ color: dayColor({ w: i }, false) }}>{w}</div>)}
+          {Array.from({ length: days[0].w }, (_, i) => <div key={`b${i}`} />)}
+          {days.map((d) => {
+            const n = workersOf(d).length, closed = data.isClosed(d), on = k === d.k;
+            return (
+              <button key={d.k} onClick={() => { setK(on ? null : d.k); setSwapId(null); }}
+                className="rounded py-1.5 tabular-nums leading-tight"
+                style={{ background: on ? NAVY : closed ? CLOSED_BG : "#fff", color: on ? "#fff" : dayColor(d, data.isHoliday(d)), border: `1px solid ${on ? NAVY : LINE}` }}>
+                <span className="block text-sm">{d.d}</span>
+                <span className="block opacity-70" style={{ fontSize: 11 }}>{closed && !n ? "定休" : `${n}人`}</span>
+              </button>
+            );
+          })}
+        </div>
+      </Card>
+
+      {day && (
+        <Card className="p-3">
+          <div className="font-medium mb-2">{fmt(day.k)} {S.name}の出勤</div>
+          {workers.length === 0 ? <div className="text-sm opacity-60">この日に出勤の人はいません。</div> : (
+            <ul className="divide-y" style={{ borderColor: LINE }}>
+              {workers.map(({ s, r }) => (
+                <li key={r.id} className="py-2 text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="w-28 truncate">{s.name}<span className="ml-1 text-xs opacity-60">{POSITIONS[s.position]}</span></span>
+                    <Tag s={slotStyle(r)}>{slotText(r)}</Tag>
+                    <span className="ml-auto"><Btn small tone={swapId === r.id ? undefined : "primary"} onClick={() => setSwapId(swapId === r.id ? null : r.id)}>{swapId === r.id ? "やめる" : "変更"}</Btn></span>
+                  </div>
+                  {swapId === r.id && (
+                    <div className="mt-2 p-2 rounded" style={{ background: "#F4F6F8" }}>
+                      <div className="text-xs opacity-70 mb-1">{s.name} さんの代わりに出勤する人を選んでください（同じ枠「{slotText(r)}」で出勤になります）</div>
+                      <div className="flex flex-col gap-1">
+                        {candidates(day).map((c) => (
+                          <button key={c.s.id} disabled={busy} onClick={() => doSwap(s, r, c)}
+                            className="flex items-center gap-2 text-left px-2 py-1.5 rounded bg-white disabled:opacity-40" style={{ border: `1px solid ${LINE}` }}>
+                            <span className="w-28 truncate">{c.s.name}<span className="ml-1 text-xs opacity-60">{POSITIONS[c.s.position]}</span></span>
+                            <span className="text-xs" style={{ color: c.warn ? RED : c.rank === 0 ? "#0F3A24" : undefined, opacity: c.note ? 1 : 0.5 }}>{c.note || "予定なし"}</span>
+                          </button>
+                        ))}
+                        {candidates(day).length === 0 && <div className="text-xs opacity-60">代わりに出勤できる人がいません。</div>}
+                      </div>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      )}
+    </div>
   );
 }
 
