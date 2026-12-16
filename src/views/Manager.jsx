@@ -179,37 +179,38 @@ function ShiftSwapView({ data, days }) {
   }).sort((a, b) => a.rank - b.rank);
 
   return (
-    <div className="max-w-3xl">
-      <Card className="p-3 mb-4">
-        <div className="text-xs opacity-60 mb-2">日付を押すと、その日に{S.name}で出勤の人が出ます。「変更」で代わりの人を選べます。</div>
-        <div className="grid grid-cols-7 gap-1 text-center text-xs">
-          {WD.map((w, i) => <div key={w} className="py-1" style={{ color: dayColor({ w: i }, false) }}>{w}</div>)}
+    // PC では左にカレンダー、右にその日の出勤者を並べる。スマホでは縦に並ぶ
+    <div className="grid gap-4 lg:grid-cols-2 items-start">
+      <Card className="p-4">
+        <div className="text-sm opacity-60 mb-3">日付を押すと、その日に{S.name}で出勤の人が出ます。「変更」で代わりの人を選べます。</div>
+        <div className="grid grid-cols-7 gap-1.5 text-center text-sm">
+          {WD.map((w, i) => <div key={w} className="py-1 font-medium" style={{ color: dayColor({ w: i }, false) }}>{w}</div>)}
           {Array.from({ length: days[0].w }, (_, i) => <div key={`b${i}`} />)}
           {days.map((d) => {
             const n = workersOf(d).length, closed = data.isClosed(d), on = k === d.k;
             return (
               <button key={d.k} onClick={() => { setK(on ? null : d.k); setSwapId(null); }}
-                className="rounded py-1.5 tabular-nums leading-tight"
+                className="rounded py-3 md:py-4 tabular-nums leading-tight"
                 style={{ background: on ? NAVY : closed ? CLOSED_BG : "#fff", color: on ? "#fff" : dayColor(d, data.isHoliday(d)), border: `1px solid ${on ? NAVY : LINE}` }}>
-                <span className="block text-sm">{d.d}</span>
-                <span className="block opacity-70" style={{ fontSize: 11 }}>{closed && !n ? "定休" : `${n}人`}</span>
+                <span className="block text-lg md:text-xl">{d.d}</span>
+                <span className="block text-xs opacity-70 mt-0.5">{closed && !n ? "定休" : `${n}人`}</span>
               </button>
             );
           })}
         </div>
       </Card>
 
-      {day && (
-        <Card className="p-3">
-          <div className="font-medium mb-2">{fmt(day.k)} {S.name}の出勤</div>
-          {workers.length === 0 ? <div className="text-sm opacity-60">この日に出勤の人はいません。</div> : (
+      {!day ? <Card className="p-4 text-sm opacity-60 hidden lg:block">左のカレンダーで日付を選んでください。</Card> : (
+        <Card className="p-4">
+          <div className="text-lg font-medium mb-3">{fmt(day.k)} {S.name}の出勤</div>
+          {workers.length === 0 ? <div className="opacity-60">この日に出勤の人はいません。</div> : (
             <ul className="divide-y" style={{ borderColor: LINE }}>
               {workers.map(({ s, r }) => (
-                <li key={r.id} className="py-2 text-sm">
+                <li key={r.id} className="py-3 text-base">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="w-28 truncate">{s.name}<span className="ml-1 text-xs opacity-60">{POSITIONS[s.position]}</span></span>
+                    <span className="w-36 truncate">{s.name}<span className="ml-1 text-xs opacity-60">{POSITIONS[s.position]}</span></span>
                     <Tag s={slotStyle(r)}>{slotText(r)}</Tag>
-                    <span className="ml-auto"><Btn small tone={swapId === r.id ? undefined : "primary"} onClick={() => setSwapId(swapId === r.id ? null : r.id)}>{swapId === r.id ? "やめる" : "変更"}</Btn></span>
+                    <span className="ml-auto"><Btn tone={swapId === r.id ? undefined : "primary"} onClick={() => setSwapId(swapId === r.id ? null : r.id)}>{swapId === r.id ? "やめる" : "変更"}</Btn></span>
                   </div>
                   {swapId === r.id && <SwapEditor data={data} s={s} r={r} candidates={candidates(day)} onDone={() => setSwapId(null)} />}
                 </li>
@@ -250,14 +251,14 @@ function SwapEditor({ data, s, r, candidates, onDone }) {
     try { await api.splitShift(r, drafts.map((x) => ({ staffId: x.c.s.id, slot: x.slot })), keep); onDone(); } finally { setBusy(false); }
   };
 
-  const row = "flex flex-wrap items-center gap-2 px-2 py-1.5 rounded bg-white";
+  const row = "flex flex-wrap items-center gap-2 px-3 py-2.5 rounded bg-white";
   return (
-    <div className="mt-2 p-2 rounded text-sm flex flex-col gap-2" style={{ background: "#F4F6F8" }}>
+    <div className="mt-3 p-3 rounded text-base flex flex-col gap-3" style={{ background: "#F4F6F8" }}>
       {/* 元の人 */}
       <div>
-        <div className="text-xs opacity-70 mb-1">{s.name} さん（今: {slotText(r)}）</div>
+        <div className="text-sm opacity-70 mb-1">{s.name} さん（今: {slotText(r)}）</div>
         <div className={row} style={{ border: `1px solid ${LINE}` }}>
-          <span className="w-28 truncate">{s.name}</span>
+          <span className="w-36 truncate">{s.name}</span>
           {keep ? <Tag s={slotStyle(keep)}>{slotText(keep)}</Tag> : <Tag s={STATUS.rejected}>休み</Tag>}
           <span className="ml-auto flex gap-1">
             {keep && <Btn small onClick={() => { setKeep(null); setKeepEdit(false); }}>休みにする</Btn>}
@@ -271,11 +272,11 @@ function SwapEditor({ data, s, r, candidates, onDone }) {
       {/* 代わりの人（決めた分） */}
       {drafts.length > 0 && (
         <div>
-          <div className="text-xs opacity-70 mb-1">代わりに出勤する人</div>
+          <div className="text-sm opacity-70 mb-1">代わりに出勤する人</div>
           <div className="flex flex-col gap-1">
             {drafts.map(({ c, slot }) => (
               <div key={c.s.id} className={row} style={{ border: `1px solid ${NAVY}` }}>
-                <span className="w-28 truncate">{c.s.name}</span>
+                <span className="w-36 truncate">{c.s.name}</span>
                 <Tag s={slotStyle(slot)}>{slotText(slot)}</Tag>
                 {c.warn && <span className="text-xs" style={{ color: RED }}>{c.note}</span>}
                 <span className="ml-auto flex gap-1">
@@ -291,12 +292,12 @@ function SwapEditor({ data, s, r, candidates, onDone }) {
 
       {/* 候補 */}
       <div>
-        <div className="text-xs opacity-70 mb-1">代わりの人を追加（押して枠を選ぶ。何人でも分けられます）</div>
+        <div className="text-sm opacity-70 mb-1">代わりの人を追加（押して枠を選ぶ。何人でも分けられます）</div>
         <div className="flex flex-col gap-1">
           {rest.map((c) => (
             <div key={c.s.id} className={row} style={{ border: `1px solid ${LINE}` }}>
               <button onClick={() => setPick(pick === c.s.id ? null : c.s.id)} className="flex flex-1 items-center gap-2 text-left">
-                <span className="w-28 truncate">{c.s.name}<span className="ml-1 text-xs opacity-60">{POSITIONS[c.s.position]}</span></span>
+                <span className="w-36 truncate">{c.s.name}<span className="ml-1 text-xs opacity-60">{POSITIONS[c.s.position]}</span></span>
                 <span className="text-xs" style={{ color: c.warn ? RED : c.rank === 0 ? "#0F3A24" : undefined, opacity: c.note ? 1 : 0.5 }}>{c.note || "予定なし"}</span>
               </button>
               {pick === c.s.id && editor(c.s, prefill(c.s), "追加", (sl) => setDraft(c, sl))}
