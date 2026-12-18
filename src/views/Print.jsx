@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { WD, PARTS, PART_KEYS, LINE, slotShort, shortHasStore } from "../lib/util.js";
+import { WD, PARTS, PART_KEYS, LINE, RED, CLOSED_BG, OFFICE, CUSTOM, OFF_WISH, slotShort, slotStyle, shortHasStore, dayColor } from "../lib/util.js";
 import { Btn } from "../ui.jsx";
 
 // 月全体のシフトを店舗ごとに印刷する（A4横・1店舗1ページ）
@@ -42,6 +42,9 @@ export function PrintButton({ stores, days, mk, kind, small }) {
 }
 
 const cell = { border: "1px solid #999", padding: "1px 0", textAlign: "center", whiteSpace: "nowrap", overflow: "hidden" };
+// 凡例の色見本（画面のシフトの色と同じ）
+const Chip = ({ s, children }) => <span style={{ background: s.bg, color: s.fg, padding: "0 3px", borderRadius: 2 }}>{children}</span>;
+const THROUGH = slotStyle({ type: "parts", parts: ["lunch", "dinner"] });
 
 function PrintSheet({ D, days, mk, kind }) {
   const wish = kind === "wish";
@@ -68,7 +71,7 @@ function PrintSheet({ D, days, mk, kind }) {
         {!wish && !D.published && <span style={{ fontSize: 10 }}>（未公開）</span>}
         <span style={{ marginLeft: "auto", fontSize: 9 }}>
           {wish && "○ 出勤　× 休み　印なし 未定　(他) = 他店の希望　"}
-          仕=仕込み ラ=ランチ デ=ディナー 通=通し 事通・事ラ・事デ=事務（通し・ランチ・ディナー） 事ラ+デ=ランチ事務＋ディナー出勤 休=休み希望　印刷 {now.getMonth() + 1}/{now.getDate()}
+          <Chip s={PARTS.prep}>仕</Chip>=仕込み <Chip s={PARTS.lunch}>ラ</Chip>=ランチ <Chip s={PARTS.dinner}>デ</Chip>=ディナー <Chip s={THROUGH}>通</Chip>=通し <Chip s={OFFICE}>事通・事ラ・事デ</Chip>=事務（通し・ランチ・ディナー） 事ラ+デ=ランチ事務＋ディナー出勤 <Chip s={CUSTOM}>時間</Chip>=時間指定 <Chip s={OFF_WISH}>休</Chip>=休み希望　印刷 {now.getMonth() + 1}/{now.getDate()}
         </span>
       </div>
       <table style={{ borderCollapse: "collapse", width: "100%", tableLayout: "fixed", fontSize: 9 }}>
@@ -79,7 +82,7 @@ function PrintSheet({ D, days, mk, kind }) {
             {days.map((d) => {
               const hol = D.isHoliday(d);
               return (
-                <th key={d.k} style={{ ...cell, fontWeight: "normal", background: D.isClosed(d) ? "#ddd" : hol ? "#f3e6e6" : undefined }}>
+                <th key={d.k} style={{ ...cell, fontWeight: "normal", background: D.isClosed(d) ? CLOSED_BG : hol ? "#F7F2F2" : undefined, color: dayColor(d, hol) }}>
                   {d.d}<br />{WD[d.w]}
                 </th>
               );
@@ -93,8 +96,11 @@ function PrintSheet({ D, days, mk, kind }) {
               <td style={{ ...cell, textAlign: "left", paddingLeft: 3 }}>{s.name}</td>
               {days.map((d) => {
                 const r = rowOf(s, d.k);
+                // 色: この店舗の希望・出勤は画面と同じ枠の色。他店の分と「休み」にした希望は色なし（灰色の字）
+                const other = r && r.store_id !== D.store.id, rejected = wish && r?.status === "rejected";
+                const st = r && !other && !rejected ? slotStyle(r) : null;
                 return (
-                  <td key={d.k} style={{ ...cell, background: D.isClosed(d) ? "#eee" : undefined, color: r && r.store_id !== D.store.id ? "#777" : undefined, textDecoration: wish && r?.status === "rejected" ? "line-through" : undefined }}>
+                  <td key={d.k} style={{ ...cell, background: st ? st.bg : D.isClosed(d) ? CLOSED_BG : undefined, color: st ? st.fg : r ? "#777" : undefined, textDecoration: rejected ? "line-through" : undefined }}>
                     {text(s, d)}
                   </td>
                 );
@@ -103,11 +109,11 @@ function PrintSheet({ D, days, mk, kind }) {
           ))}
           {PART_KEYS.map((p) => (
             <tr key={p}>
-              <td style={{ ...cell, textAlign: "left", paddingLeft: 3, background: "#f4f4f4" }}>{PARTS[p].label}（出勤/基準）</td>
+              <td style={{ ...cell, textAlign: "left", paddingLeft: 3, background: PARTS[p].bg, color: PARTS[p].fg }}>{PARTS[p].label}（出勤/基準）</td>
               {days.map((d) => {
-                if (D.isClosed(d)) return <td key={d.k} style={{ ...cell, background: "#eee" }}>定休</td>;
+                if (D.isClosed(d)) return <td key={d.k} style={{ ...cell, background: CLOSED_BG }}>定休</td>;
                 const n = D.counts[d.k][p].n, need = D.ruleFor(d)[p];
-                return <td key={d.k} style={{ ...cell, background: "#f4f4f4", fontWeight: n < need ? "bold" : undefined }}>{need || n ? `${n}/${need}` : ""}</td>;
+                return <td key={d.k} style={{ ...cell, background: "#f4f4f4", fontWeight: n < need ? "bold" : undefined, color: n < need ? RED : undefined }}>{need || n ? `${n}/${need}` : ""}</td>;
               })}
             </tr>
           ))}
