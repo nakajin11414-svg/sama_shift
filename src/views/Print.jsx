@@ -61,7 +61,7 @@ function PrintSheet({ D, days, mk, kind }) {
     const own = r.store_id === D.store.id;
     const base = (own || shortHasStore(r) ? "" : `(${D.storeName(r.store_id).slice(0, 1)})`) + slotShort(r);
     if (!wish || r.type === "off") return base;
-    return base + (r.status === "approved" ? "○" : r.status === "rejected" ? "×" : "");
+    return base + (r.status === "rejected" ? "×" : "");
   };
   const now = new Date();
   return (
@@ -70,7 +70,7 @@ function PrintSheet({ D, days, mk, kind }) {
         <b style={{ fontSize: 14 }}>{D.store.name}　{y}年{m}月　{wish ? "シフト希望" : "確定シフト"}</b>
         {!wish && !D.published && <span style={{ fontSize: 10 }}>（未公開）</span>}
         <span style={{ marginLeft: "auto", fontSize: 9 }}>
-          {wish && "○ 出勤　× 休み　印なし 未定　(他) = 他店の希望　"}
+          {wish && "× 休み　(他) = 他店の希望　"}
           <Chip s={PARTS.prep}>仕</Chip>=仕込み <Chip s={PARTS.lunch}>ラ</Chip>=ランチ <Chip s={PARTS.dinner}>デ</Chip>=ディナー <Chip s={THROUGH}>通</Chip>=通し <Chip s={OFFICE}>事通・事ラ・事デ</Chip>=事務（通し・ランチ・ディナー） 事ラ+デ=ランチ事務＋ディナー出勤 <Chip s={CUSTOM}>時間</Chip>=時間指定 <Chip s={OFF_WISH}>休</Chip>=休み希望　印刷 {now.getMonth() + 1}/{now.getDate()}
         </span>
       </div>
