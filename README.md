@@ -80,6 +80,30 @@ LINE Developers の **LINEログインチャネル → チャネル基本設定 
 - 送れるのは公式アカウントを友だち追加した人だけです（送る前に自動で確認し、名簿に「通知○／✕」を表示します）
 - 無料プランでは月の送信数に上限があります（1人に1通 = 1通。お知らせを30人に送ると30通）。上限は Official Account Manager で確認してください
 
+### 5. 締切当日のリマインド（任意）
+シフト希望の締切日の朝9時（日本時間）に、その店舗のスタッフへ「今日は締切です」とLINEで自動送信します。締切日を設定している店舗・月すべてが対象で、同じ締切日には1回だけ送ります（締切日を変えると、新しい締切日の朝にもう一度送ります）。
+
+1. SQL Editor で `supabase/migrations/0022_deadline_remind.sql` を実行する
+2. 合言葉を決める（推測されにくい長い英数字。例: パスワード生成ツールで32文字）
+3. **Edge Functions → Secrets** に `CRON_SECRET` = 2 の合言葉 を追加（`LINE_MESSAGING_TOKEN`・`APP_URL` は line-notify と共通）
+4. **Edge Functions → Deploy a new function** で名前を `line-remind` にし、`supabase/functions/line-remind/index.ts` の内容を貼って Deploy。関数の設定で **Verify JWT をオフ** にする（合言葉で確認します）
+5. SQL Editor で次を実行する（`<PROJECT_REF>` はプロジェクトURL `https://xxxx.supabase.co` の `xxxx`、`<CRON_SECRET>` は 2 の合言葉）
+
+```sql
+select cron.schedule(
+  'line-deadline-remind',
+  '0 0 * * *',  -- 毎日 UTC 0:00 = 日本時間 9:00
+  $$ select net.http_post(
+       url := 'https://<PROJECT_REF>.supabase.co/functions/v1/line-remind',
+       headers := '{"Content-Type": "application/json", "x-cron-secret": "<CRON_SECRET>"}'::jsonb,
+       body := '{}'::jsonb
+     ) $$
+);
+```
+
+- 止めるとき: `select cron.unschedule('line-deadline-remind');`
+- 送れたかの確認: **Edge Functions → line-remind → Logs**（`results` に店舗ごとの送信人数）。予約の実行履歴は `select * from cron.job_run_details order by start_time desc limit 10;`
+
 ## 開発メモ
 - ローカル: `.env.example` を `.env` にコピーして値を入れ、`npm install && npm run dev`
 - 日本の祝日（振替休日・国民の休日を含む）は自動で「土日祝」になります。それ以外の日は店舗の `holidays`（SQL）か、承認画面で日ごとに「土日祝」に切り替え
@@ -92,7 +116,8 @@ LINE Developers の **LINEログインチャネル → チャネル基本設定 
 | LINEでログイン→「400 Bad Request」 | LINE のコールバックURLが完全一致しているか |
 | 「LINEのトークン取得に失敗」 | Edge Function の Secrets、Verify JWT がオフか |
 | 自分以外がログインできない | LINE チャネルが「公開済み」か |
-| 読み込みエラー | SQL（0001〜0018）が最後まで実行されているか |
+| 読み込みエラー | SQL（0001〜0022）が最後まで実行されているか |
 | LINE通知で「LINE_MESSAGING_TOKEN が設定されていません」 | `line-notify` の Secrets |
+| 締切当日のリマインドが届かない | 0022 のSQLと予約のSQLを実行したか、`line-remind` の Verify JWT がオフか、Secrets の `CRON_SECRET` と予約のSQLの合言葉が同じか |
 | LINE通知で全員「通知✕」になる | 公式アカウントがLINEログインのチャネルと同じプロバイダーか、友だち追加されているか |
 | 他の人の操作が自動反映されない | Database → Publications → supabase_realtime で各テーブルをオン |
