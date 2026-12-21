@@ -5,7 +5,7 @@ LINEログインで使うシフト希望・承認・公開アプリです。
 
 ## 既にv1を動かしている場合（v2への更新）
 
-1. Supabase の **SQL Editor** で `supabase/migrations/0002_stores_prep_announcements_worklogs.sql` を実行する（既存のデータは「本店」という店舗に引き継がれます）。続けて `0003_day_work_hours.sql`、`0004_day_delivery.sql`、`0005_staff_skills.sql`、`0006_staff_position.sql`、`0007_closed_days.sql`、`0008_deadline_change_requests.sql`、`0009_employee_days_off.sql`、`0010_request_desired.sql`、`0011_office_day.sql`、`0012_day_off_wish.sql`、`0013_trainee.sql`、`0014_line_notify.sql`、`0015_announcement_media.sql`、`0016_pay_period.sql`、`0017_manager_notify.sql`、`0018_store_staff_order.sql` も実行する（実働時間の一括入力・デリバリー担当・できる仕事・役職・定休日・締切と変更依頼・社員の休み日数・枠を変えての出勤・事務日・運営と社員の休み希望・研修中・LINE通知・お知らせの画像と動画・給与期間で実働を管理する・LINE通知を管理者に分けて送る・店舗ごとの並び順の機能の追加用）
+1. Supabase の **SQL Editor** で `supabase/migrations/0002_stores_prep_announcements_worklogs.sql` を実行する（既存のデータは「本店」という店舗に引き継がれます）。続けて `0003_day_work_hours.sql`、`0004_day_delivery.sql`、`0005_staff_skills.sql`、`0006_staff_position.sql`、`0007_closed_days.sql`、`0008_deadline_change_requests.sql`、`0009_employee_days_off.sql`、`0010_request_desired.sql`、`0011_office_day.sql`、`0012_day_off_wish.sql`、`0013_trainee.sql`、`0014_line_notify.sql`、`0015_announcement_media.sql`、`0016_pay_period.sql`、`0017_manager_notify.sql`、`0018_store_staff_order.sql`、`0023_auto_rules.sql` も実行する（実働時間の一括入力・デリバリー担当・できる仕事・役職・定休日・締切と変更依頼・社員の休み日数・枠を変えての出勤・事務日・運営と社員の休み希望・研修中・LINE通知・お知らせの画像と動画・給与期間で実働を管理する・LINE通知を管理者に分けて送る・店舗ごとの並び順・シフトの自動作成の機能の追加用）
 2. GitHub のファイルをこのフォルダの内容で置き換える（`src/` 以下と `package.json`）
 3. Edge Function `unlink-line` を追加する（下の「4. Edge Function」参照。LINE連携の解除に使います）。LINE通知を使う場合は `line-notify` も追加する（下の「LINE通知」参照）
 4. Vercel が自動で再デプロイするのを待つ
@@ -116,7 +116,7 @@ select cron.schedule(
 | LINEでログイン→「400 Bad Request」 | LINE のコールバックURLが完全一致しているか |
 | 「LINEのトークン取得に失敗」 | Edge Function の Secrets、Verify JWT がオフか |
 | 自分以外がログインできない | LINE チャネルが「公開済み」か |
-| 読み込みエラー | SQL（0001〜0022）が最後まで実行されているか |
+| 読み込みエラー | SQL（0001〜0023）が最後まで実行されているか |
 | LINE通知で「LINE_MESSAGING_TOKEN が設定されていません」 | `line-notify` の Secrets |
 | 締切当日のリマインドが届かない | 0022 のSQLと予約のSQLを実行したか、`line-remind` の Verify JWT がオフか、Secrets の `CRON_SECRET` と予約のSQLの合言葉が同じか |
 | LINE通知で全員「通知✕」になる | 公式アカウントがLINEログインのチャネルと同じプロバイダーか、友だち追加されているか |

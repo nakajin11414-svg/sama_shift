@@ -287,6 +287,26 @@ export const api = {
     check(await supabase.from("work_logs").delete().eq("request_id", r.id));
     check(await supabase.from("requests").update(keep ? { ...keep, status: "approved", desired: desiredFor(r, keep) } : { status: "rejected" }).eq("id", r.id));
   },
+  // 自動作成の案を反映する（changes = autoshift.solve の changes）
+  //   未定の希望 → 出勤・休み（案を作った後に誰かが決めた希望は変えない）
+  //   社員の出勤予定 → 出勤（社員の枠）・休み（休み希望）。案を作った後に入った行は上書きしない
+  async applyAutoShift(storeId, changes) {
+    const ids = (on) => changes.filter((c) => c.kind === "req" && c.on === on).map((c) => c.r.id);
+    const emp = (on) => changes.filter((c) => c.kind === "emp" && c.on === on).map((c) => ({
+      staff_id: c.staff.id, store_id: storeId, date: c.day.k, desired: null,
+      ...(on ? { type: c.slot.type, parts: c.slot.parts, start_time: null, end_time: null, status: "approved" }
+             : { type: "off", parts: [], start_time: null, end_time: null, status: "pending" }),
+    }));
+    const res = [];
+    for (const [list, status] of [[ids(true), "approved"], [ids(false), "rejected"]]) {
+      for (let i = 0; i < list.length; i += 200) {
+        res.push(await supabase.from("requests").update({ status }).in("id", list.slice(i, i + 200)).eq("status", "pending"));
+      }
+    }
+    const rows = [...emp(true), ...emp(false)];
+    if (rows.length) res.push(await supabase.from("requests").upsert(rows, { onConflict: "staff_id,date,store_id", ignoreDuplicates: true }));
+    check(res.find((r) => r.error) || { error: null });
+  },
   // 戻す: 枠を変えていたら元の希望に戻して未定にする
   async resetRequest(r) {
     check(await supabase.from("requests").update(r.desired ? { ...r.desired, desired: null, status: "pending" } : { status: "pending" }).eq("id", r.id));

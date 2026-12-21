@@ -3,6 +3,7 @@ import { api, notifyResult, usePayPeriodData } from "../lib/data.js";
 import { WD, PARTS, PART_KEYS, STATUS, CHANGE_STATUS, OFFICE, OFFICE_SPANS, officeSpan, officeParts, officeWorkParts, OFF_WISH, canOffice, isPartTime, TYPE, SKILLS, POSITIONS, skillShort, NAVY, LINE, RED, CLOSED_BG, fmt, pad, holidayName, skillShortage, DEFAULT_RULE, DEFAULT_WINDOWS, slotText, slotShort, slotStyle, covers, shortHasStore, customFrom, customParts, FROM_MARK, dayColor, defaultDayHours, autoWork, BREAK_END, workHours, fmtHours, hhmm, hourLabel, payPeriodOfMonth, shiftPayPeriod, periodDays } from "../lib/util.js";
 import { Btn, Card, Tag, Gauge, DualScroll } from "../ui.jsx";
 import { PrintButton } from "./Print.jsx";
+import { AutoShiftPanel } from "./AutoShift.jsx";
 
 export default function ManagerView(props) {
   const [tab, setTab] = useState("approve");
@@ -950,6 +951,7 @@ function ApproveView({ data, days, mk }) {
 
       <EmployeeDaysOff data={data} days={days} mk={mk} />
       <TraineeCount data={data} mk={mk} />
+      <AutoShiftPanel data={data} days={days} mk={mk} />
 
       <OrderLockCtx.Provider value={orderLocked}>
       {/* 調整表の上: 表示の切り替え・ロック・募集の告知・印刷 */}
