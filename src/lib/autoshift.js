@@ -68,7 +68,18 @@ export function parseRules(text, staff) {
     const ok = (desc) => lines.push({ idx, text: t, ok: true, desc });
     const ng = (error) => lines.push({ idx, text: t, ok: false, error });
     let m;
-    if ((m = s.match(/^(.+)は(なるべく|できるだけ|必ず)?(一緒|同じ日)(にする|に入れる)?$/))) {
+    // 連勤は名前の条件（「○○は月10日まで」）と同じ形なので、先に調べる
+    if ((m = s.match(/^(\d+)連勤以上(は)?(なし|禁止|しない|だめ|ダメ|NG)$/))) {
+      const n = Number(m[1]);
+      if (n < 2) { ng("2連勤以上から書けます"); continue; }
+      rules.maxRun = n - 1;
+      ok(`連勤は${n - 1}日まで`);
+    } else if ((m = s.match(/^(連勤|連続勤務|連続出勤)は(\d+)日(まで|以下|以内)$/)) || (m = s.match(/^()()(\d+)連勤(まで|以下|以内)$/))) {
+      const n = Number(m[2] || m[3]);
+      if (n < 1) { ng("1日以上で書いてください"); continue; }
+      rules.maxRun = n;
+      ok(`連勤は${n}日まで`);
+    } else if ((m = s.match(/^(.+)は(なるべく|できるだけ|必ず)?(一緒|同じ日)(にする|に入れる)?$/))) {
       const p = findPair(m[1], staff);
       if (p.error) { ng(p.error); continue; }
       const must = m[2] === "必ず";
@@ -95,14 +106,6 @@ export function parseRules(text, staff) {
       if (w.error) { ng(w.error); continue; }
       for (const id of w.ids) rules.minDays[id] = Number(m[2]);
       ok(`${w.label}：出勤 月${m[2]}日以上${w.group ? `（${w.ids.length}人）` : ""}`);
-    } else if ((m = s.match(/^(\d+)連勤以上(は)?(なし|禁止|しない|だめ|ダメ|NG)$/))) {
-      const n = Number(m[1]);
-      if (n < 2) { ng("2連勤以上から書けます"); continue; }
-      rules.maxRun = n - 1;
-      ok(`連勤は${n - 1}日まで`);
-    } else if ((m = s.match(/^連勤は(\d+)日(まで|以下|以内)$/))) {
-      rules.maxRun = Number(m[1]);
-      ok(`連勤は${m[1]}日まで`);
     } else if ((m = s.match(/^社員(の枠)?は(.+?)(で(入れる|入る)?)?$/))) {
       const parts = [...new Set(PART_WORDS.filter(([w]) => m[2].includes(w)).flatMap(([, p]) => p))];
       if (!parts.length) { ng("仕込み・ランチ・ディナー・通し から書いてください"); continue; }
