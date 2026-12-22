@@ -56,7 +56,7 @@ export function AutoShiftPanel({ data, days, mk }) {
     <Card className="px-4 py-3 mb-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <button onClick={() => setOpen(!open)} className="font-medium">{open ? "▼" : "▶"} 自動作成</button>
-        <span className="text-xs opacity-60">条件を選んで、未定の希望と社員の出勤予定の「出勤・休み」の案を作ります。確認してから反映します</span>
+        <span className="text-xs opacity-60">条件を選んで、未定の希望と運営・社員の出勤予定の「出勤・休み」の案を作ります。確認してから反映します</span>
       </div>
       {open && (
         <div className="mt-3 flex flex-wrap gap-4 items-start">
@@ -99,7 +99,7 @@ export function AutoShiftPanel({ data, days, mk }) {
                 <li>社員の休みは月8日以上（書かなければ「社員の休み」の日数を使います）／ Eさんの休みは月6日以上</li>
                 <li>Fさんは月10日まで ／ Fさんは月5日以上（「社員」「アルバイト」「全員」も使えます）</li>
                 <li>5連勤以上はなし ／ 連勤は4日まで</li>
-                <li>社員は通しで入れる（仕込み・ランチ・ディナー・通しの組み合わせ。書かなければ通し）</li>
+                <li>社員は通しで入れる ／ 運営は通しで入れる（仕込み・ランチ・ディナー・通しの組み合わせ。書かなければ通し）</li>
                 <li>名前の「さん」は付けても付けなくてもかまいません。日数は全店舗の出勤で数えます</li>
               </ul>
             </details>
@@ -131,7 +131,7 @@ const KINDS = [
   ["maxDays", "出勤の日数（上限）"],
   ["minDays", "出勤の日数（下限）"],
   ["maxRun", "連勤の上限"],
-  ["empSlot", "社員の出勤の枠"],
+  ["empSlot", "運営・社員の出勤の枠"],
 ];
 function RuleBuilder({ staff, onAdd }) {
   const [kind, setKind] = useState("together");
@@ -141,6 +141,7 @@ function RuleBuilder({ staff, onAdd }) {
   const [who, setWho] = useState("g:社員");
   const [n, setN] = useState("");
   const [parts, setParts] = useState(["lunch", "dinner"]);
+  const [slotWho, setSlotWho] = useState("社員");
   const nameOf = (id) => `${staff.find((s) => s.id === id)?.name ?? ""}さん`;
   const whoText = who.startsWith("g:") ? who.slice(2) : nameOf(who);
   const num = Number(n);
@@ -152,7 +153,7 @@ function RuleBuilder({ staff, onAdd }) {
     : kind === "maxDays" ? (okNum ? `${whoText}は月${num}日まで` : null)
     : kind === "minDays" ? (okNum ? `${whoText}は月${num}日以上` : null)
     : kind === "maxRun" ? (okNum && num >= 1 ? `連勤は${num}日まで` : null)
-    : parts.length ? `社員は${["prep", "lunch", "dinner"].filter((p) => parts.includes(p)).map((p) => PARTS[p].label).join("＋")}で入れる` : null;
+    : parts.length ? `${slotWho}は${["prep", "lunch", "dinner"].filter((p) => parts.includes(p)).map((p) => PARTS[p].label).join("＋")}で入れる` : null;
 
   const sel = "border rounded px-1 py-1 text-sm bg-white";
   const person = (v, set, ph) => (
@@ -192,7 +193,7 @@ function RuleBuilder({ staff, onAdd }) {
       {kind === "maxDays" && <>{whoSel(["社員", "アルバイト", "全員"])}の出勤は{numIn("日まで")}</>}
       {kind === "minDays" && <>{whoSel(["社員", "アルバイト", "全員"])}の出勤は{numIn("日以上")}</>}
       {kind === "maxRun" && <>連勤は{numIn("日まで", "")}</>}
-      {kind === "empSlot" && <>社員の出勤予定を
+      {kind === "empSlot" && <><select value={slotWho} onChange={(e) => setSlotWho(e.target.value)} className={sel} style={{ borderColor: LINE }}><option>社員</option><option>運営</option></select>の出勤予定を
         {["prep", "lunch", "dinner"].map((p) => (
           <label key={p} className="inline-flex items-center gap-0.5">
             <input type="checkbox" checked={parts.includes(p)} onChange={(e) => setParts(e.target.checked ? [...parts, p] : parts.filter((x) => x !== p))} />
@@ -209,7 +210,7 @@ const WORK_KINDS = ["approve", "move", "empWork"];
 function PlanView({ plan, busy, onApply, onCancel, recruit, setRecruit }) {
   const { changes, report, multi } = plan;
   if (!changes.length && !report.short.length) return (
-    <div className="flex-1 min-w-[min(20rem,100%)] text-sm opacity-70">決めるものがありません（今日以降に未定の希望も、社員の出勤予定もありません）。</div>
+    <div className="flex-1 min-w-[min(20rem,100%)] text-sm opacity-70">決めるものがありません（今日以降に未定の希望も、運営・社員の出勤予定もありません）。</div>
   );
   const cnt = (...kinds) => changes.filter((c) => kinds.includes(c.kind)).length;
   const mark = (store) => (multi ? store.name.slice(0, 1) : "");
@@ -238,7 +239,7 @@ function PlanView({ plan, busy, onApply, onCancel, recruit, setRecruit }) {
         <span className="font-medium">案</span>
         <span className="text-xs opacity-70">
           未定の希望 → 出勤 {cnt("approve", "move")}{cnt("move") > 0 && `（うち別の店舗に回す ${cnt("move")}）`}・休み {cnt("reject")}
-          {cnt("empWork", "empOff") > 0 && `　社員の出勤予定 → 出勤 ${cnt("empWork")}・休み ${cnt("empOff")}`}
+          {cnt("empWork", "empOff") > 0 && `　運営・社員の出勤予定 → 出勤 ${cnt("empWork")}・休み ${cnt("empOff")}`}
         </span>
         <span className="ml-auto flex gap-1">
           <Btn small tone="primary" disabled={busy} onClick={onApply}>反映する</Btn>

@@ -5,7 +5,8 @@
 //   ・「未定」の出勤希望 → 出勤 or 休み（希望の枠のまま）。複数店舗をまとめるときは、両方に所属する人を
 //     希望を出していない方の店舗に回すこともある（同じ日はどちらか1店舗）
 //   ・社員の「出勤予定」（休み希望もどの店舗の予定もない日） → どの店舗で出勤（社員の枠）or 休み（休み希望として入れる）
-// 決定済みの出勤・休み、休み希望、運営の出勤予定、今日より前の日、定休日は変えない
+//   ・運営の「出勤予定」 → すべて出勤（運営の枠）。全店舗まとめてのときは、所属店舗のうちどの店舗かを選ぶ
+// 決定済みの出勤・休み、休み希望、今日より前の日、定休日は変えない
 import { covers, PART_KEYS, PARTS, skillShortage } from "./util.js";
 
 // ---------- 条件文の読み取り ----------
@@ -59,7 +60,7 @@ function findPair(raw, staff) {
 
 // 戻り値: { rules, lines: [{ text, ok, desc | error }] }
 export function parseRules(text, staff) {
-  const rules = { together: [], apart: [], minOff: {}, maxDays: {}, minDays: {}, maxRun: null, empSlot: null };
+  const rules = { together: [], apart: [], minOff: {}, maxDays: {}, minDays: {}, maxRun: null, empSlot: null, opSlot: null };
   const lines = [];
   for (const [idx, rawLine] of String(text || "").split(/\r?\n/).entries()) {
     const t = rawLine.trim();
@@ -106,11 +107,12 @@ export function parseRules(text, staff) {
       if (w.error) { ng(w.error); continue; }
       for (const id of w.ids) rules.minDays[id] = Number(m[2]);
       ok(`${w.label}：出勤 月${m[2]}日以上${w.group ? `（${w.ids.length}人）` : ""}`);
-    } else if ((m = s.match(/^社員(の枠)?は(.+?)(で(入れる|入る)?)?$/))) {
-      const parts = [...new Set(PART_WORDS.filter(([w]) => m[2].includes(w)).flatMap(([, p]) => p))];
+    } else if ((m = s.match(/^(社員|運営)(の枠)?は(.+?)(で(入れる|入る)?)?$/))) {
+      const parts = [...new Set(PART_WORDS.filter(([w]) => m[3].includes(w)).flatMap(([, p]) => p))];
       if (!parts.length) { ng("仕込み・ランチ・ディナー・通し から書いてください"); continue; }
-      rules.empSlot = { type: "parts", parts: PART_KEYS.filter((p) => parts.includes(p)) };
-      ok(`社員の出勤予定は「${rules.empSlot.parts.map((p) => PARTS[p].label).join("＋").replace("ランチ＋ディナー", "通し")}」で入れる`);
+      const slot = { type: "parts", parts: PART_KEYS.filter((p) => parts.includes(p)) };
+      rules[m[1] === "運営" ? "opSlot" : "empSlot"] = slot;
+      ok(`${m[1]}の出勤予定は「${slot.parts.map((p) => PARTS[p].label).join("＋").replace("ランチ＋ディナー", "通し")}」で入れる`);
     } else {
       ng("この書き方は読み取れません（下の例を参考にしてください）");
     }
@@ -162,6 +164,7 @@ export function solve(Ds, days, rulesList, today) {
   const N = days.length;
   const rules = mergeRules(rulesList);
   const empSlots = Ds.map((_, k) => rulesList[k]?.empSlot || DEFAULT_EMP_SLOT);
+  const opSlots = Ds.map((_, k) => rulesList[k]?.opSlot || DEFAULT_EMP_SLOT);
   const D0 = Ds[0];
   const isPT = (s) => (s.position || "part_time") === "part_time";
   const minOffOf = (s) => rules.minOff[s.id] ?? (s.position === "employee" ? D0.employeeDaysOff : null);
@@ -209,6 +212,7 @@ export function solve(Ds, days, rulesList, today) {
   //   opt = { k: 店舗, slot, parts, r: 元の希望, move: 希望と別の店舗に回す, emp: 社員の出勤予定 }
   const vars = [];
   const fixed = []; // 選ぶ余地のない変更（同じ日に出勤が決まっている人の未定の希望 → 休み）
+  const fixedWork = []; // 運営の出勤予定（所属店舗が1つ）→ 出勤。人数に先に数える
   P.forEach((x, xi) => {
     const s = x.s;
     days.forEach((d, i) => {
@@ -242,6 +246,11 @@ export function solve(Ds, days, rulesList, today) {
           opts.push({ k, slot, parts: partsIn(k, slot), emp: true });
         }
         if (opts.length > 1) vars.push({ xi, i, d, opts, v: 0, emp: true });
+      } else if (s.position === "operation" && all.length === 0) {
+        // 運営: 休み希望のない日はすべて出勤。所属店舗が複数（全店舗まとめて）なら、どの店舗かだけ選ぶ
+        const ops = x.stores.filter((k) => !closed[k][i]).map((k) => ({ k, slot: opSlots[k], parts: partsIn(k, opSlots[k]), emp: true, op: true }));
+        if (ops.length === 1) fixedWork.push({ xi, i, d, o: ops[0] });
+        else if (ops.length > 1) vars.push({ xi, i, d, opts: ops, v: 0, emp: true, op: true, init: true });
       }
     });
   });
@@ -261,6 +270,10 @@ export function solve(Ds, days, rulesList, today) {
       if (x.s.can_prep) c.prepper += sign;
     }
   };
+
+  // 運営の出勤を先に数える（選ぶ余地のない分と、店舗を選ぶ分の最初の店舗）
+  for (const f of fixedWork) apply(f, f.o, 1);
+  for (const vr of vars) if (vr.init) apply(vr, vr.opts[0], 1);
 
   const dayPen = (k, i) => {
     if (closed[k][i]) return 0;
@@ -385,8 +398,8 @@ export function solve(Ds, days, rulesList, today) {
 
   // 変更の一覧
   //   approve: 希望の店舗で出勤 / reject: 休み / move: 別の店舗に回して出勤
-  //   empWork: 社員の出勤予定を出勤 / empOff: 社員の出勤予定を休み（休み希望として、所属店舗のうち最初の店舗に入れる）
-  const changes = [...fixed];
+  //   empWork: 運営・社員の出勤予定を出勤 / empOff: 社員の出勤予定を休み（休み希望として、所属店舗のうち最初の店舗に入れる）
+  const changes = [...fixed, ...fixedWork.map((f) => ({ kind: "empWork", staff: P[f.xi].s, day: f.d, store: Ds[f.o.k].store, slot: f.o.slot }))];
   for (const vr of vars) {
     const x = P[vr.xi], o = vr.opts[vr.v];
     const base = { staff: x.s, day: vr.d };
