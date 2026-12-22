@@ -14,7 +14,12 @@ export function AutoShiftPanel({ data, days, mk }) {
   useEffect(() => { setText(S.auto_rules || ""); }, [S.id, S.auto_rules]);
   useEffect(() => { setPlan(null); }, [S.id, mk]);
   const parsed = useMemo(() => parseRules(text, data.staffInStore), [text, data.staffInStore]);
-  const save = () => { if (text !== (S.auto_rules || "")) api.updateStore(S.id, { auto_rules: text }); };
+  const save = (v = text) => { if (v !== (S.auto_rules || "")) api.updateStore(S.id, { auto_rules: v }); };
+  // 条件の追加・削除（保存の形は1行1文のまま）
+  const setAndSave = (v) => { setText(v); save(v); };
+  const addLine = (line) => setAndSave([...text.split(/\r?\n/).filter((l) => l.trim()), line].join("\n"));
+  const removeLine = (idx) => setAndSave(text.split(/\r?\n/).filter((_, i) => i !== idx).filter((l) => l.trim()).join("\n"));
+  const [freeText, setFreeText] = useState(false);
 
   const t0 = new Date();
   const today = `${t0.getFullYear()}-${pad(t0.getMonth() + 1)}-${pad(t0.getDate())}`;
@@ -35,23 +40,30 @@ export function AutoShiftPanel({ data, days, mk }) {
     <Card className="px-4 py-3 mb-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <button onClick={() => setOpen(!open)} className="font-medium">{open ? "▼" : "▶"} 自動作成</button>
-        <span className="text-xs opacity-60">条件を書いて、未定の希望と社員の出勤予定の「出勤・休み」の案を作ります。確認してから反映します</span>
+        <span className="text-xs opacity-60">条件を選んで、未定の希望と社員の出勤予定の「出勤・休み」の案を作ります。確認してから反映します</span>
       </div>
       {open && (
         <div className="mt-3 flex flex-wrap gap-4 items-start">
           <div className="flex-1 min-w-[min(20rem,100%)]">
-            <div className="text-xs opacity-70 mb-1">条件（1行に1つ。{S.name}用に保存されます）</div>
-            <textarea value={text} onChange={(e) => setText(e.target.value)} onBlur={save} rows={6}
-              placeholder={RULE_EXAMPLES.join("\n")}
-              className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: LINE }} />
-            {parsed.lines.length > 0 && (
-              <ul className="mt-1 text-xs space-y-0.5">
-                {parsed.lines.map((l, i) => (
-                  <li key={i} style={{ color: l.ok ? "#0F3A24" : RED }}>{l.ok ? "✓ " : "✕ "}{l.ok ? l.desc : `${l.text} → ${l.error}`}</li>
+            <div className="text-xs opacity-70 mb-1">条件（{S.name}用に保存されます）</div>
+            {parsed.lines.length === 0 ? <div className="text-xs opacity-60 mb-1">条件はまだありません。下で選んで追加してください（なくても案は作れます）。</div> : (
+              <ul className="mb-2 space-y-1">
+                {parsed.lines.map((l) => (
+                  <li key={l.idx} className="flex items-center gap-2 px-2 py-1 rounded text-sm" style={{ background: l.ok ? "#F4F6F8" : "#FDF3F3", color: l.ok ? undefined : RED }}>
+                    <span className="flex-1">{l.ok ? l.desc : `${l.text}（${l.error}）`}</span>
+                    <button onClick={() => removeLine(l.idx)} className="text-xs opacity-60 hover:opacity-100" title="この条件を消す">✕</button>
+                  </li>
                 ))}
               </ul>
             )}
-            <details className="mt-2 text-xs opacity-80">
+            <RuleBuilder staff={data.staffInStore} onAdd={addLine} />
+            <button onClick={() => setFreeText(!freeText)} className="mt-2 text-xs underline opacity-60">{freeText ? "文章での入力を閉じる" : "文章で書く"}</button>
+            {freeText && (
+              <textarea value={text} onChange={(e) => setText(e.target.value)} onBlur={() => save()} rows={6}
+                placeholder={RULE_EXAMPLES.join("\n")}
+                className="mt-1 w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: LINE }} />
+            )}
+            <details className="mt-2 text-xs opacity-80" style={{ display: freeText ? undefined : "none" }}>
               <summary className="cursor-pointer">書き方</summary>
               <ul className="mt-1 list-disc pl-5 space-y-0.5">
                 <li>AさんとBさんはなるべく一緒 ／ 必ず一緒（同じ日にこの店舗で出勤）</li>
@@ -65,7 +77,7 @@ export function AutoShiftPanel({ data, days, mk }) {
             </details>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <Btn tone="primary" disabled={busy} onClick={make}>{busy ? "計算中…" : plan ? "作り直す" : "案を作る"}</Btn>
-              {ngCount > 0 && <span className="text-xs" style={{ color: RED }}>読み取れない行（{ngCount}行）は使いません</span>}
+              {ngCount > 0 && <span className="text-xs" style={{ color: RED }}>赤い条件（{ngCount}件）は使いません</span>}
               {data.deadline && !data.deadlinePassed && <span className="text-xs opacity-70">締切前です。この後に届く希望は案に入りません</span>}
             </div>
           </div>
@@ -73,6 +85,88 @@ export function AutoShiftPanel({ data, days, mk }) {
         </div>
       )}
     </Card>
+  );
+}
+
+// 選んで条件を追加する（できた条件は文章の形で保存する）
+const KINDS = [
+  ["together", "一緒にしたい人"],
+  ["apart", "別の日にしたい人"],
+  ["minOff", "休みの日数（下限）"],
+  ["maxDays", "出勤の日数（上限）"],
+  ["minDays", "出勤の日数（下限）"],
+  ["maxRun", "連勤の上限"],
+  ["empSlot", "社員の出勤の枠"],
+];
+function RuleBuilder({ staff, onAdd }) {
+  const [kind, setKind] = useState("together");
+  const [a, setA] = useState("");
+  const [b, setB] = useState("");
+  const [must, setMust] = useState(false);
+  const [who, setWho] = useState("g:社員");
+  const [n, setN] = useState("");
+  const [parts, setParts] = useState(["lunch", "dinner"]);
+  const nameOf = (id) => `${staff.find((s) => s.id === id)?.name ?? ""}さん`;
+  const whoText = who.startsWith("g:") ? who.slice(2) : nameOf(who);
+  const num = Number(n);
+  const okNum = n !== "" && Number.isInteger(num) && num >= 0 && num <= 31;
+
+  const line =
+    kind === "together" || kind === "apart" ? (a && b && a !== b ? `${nameOf(a)}と${nameOf(b)}は${must ? "必ず" : "なるべく"}${kind === "together" ? "一緒" : "別"}` : null)
+    : kind === "minOff" ? (okNum ? `${whoText}の休みは月${num}日以上` : null)
+    : kind === "maxDays" ? (okNum ? `${whoText}は月${num}日まで` : null)
+    : kind === "minDays" ? (okNum ? `${whoText}は月${num}日以上` : null)
+    : kind === "maxRun" ? (okNum && num >= 1 ? `連勤は${num}日まで` : null)
+    : parts.length ? `社員は${["prep", "lunch", "dinner"].filter((p) => parts.includes(p)).map((p) => PARTS[p].label).join("＋")}で入れる` : null;
+
+  const sel = "border rounded px-1 py-1 text-sm bg-white";
+  const person = (v, set, ph) => (
+    <select value={v} onChange={(e) => set(e.target.value)} className={sel} style={{ borderColor: LINE }}>
+      <option value="">{ph}</option>
+      {staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+    </select>
+  );
+  const whoSel = (groups) => (
+    <select value={who} onChange={(e) => setWho(e.target.value)} className={sel} style={{ borderColor: LINE }}>
+      {groups.map((g) => <option key={g} value={`g:${g}`}>{g === "全員" ? "全員" : `${g}全員`}</option>)}
+      {staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+    </select>
+  );
+  const numIn = (unit, pre = "月") => (
+    <span className="inline-flex items-center gap-1">{pre}
+      <input type="number" min={0} max={31} value={n} onChange={(e) => setN(e.target.value)}
+        className="w-16 border rounded px-1 py-1 text-sm tabular-nums" style={{ borderColor: LINE }} />{unit}
+    </span>
+  );
+  const add = () => { if (!line) return; onAdd(line); setA(""); setB(""); setN(""); };
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 px-2 py-2 rounded" style={{ border: `1px dashed ${LINE}` }}>
+      <select value={kind} onChange={(e) => { setKind(e.target.value); setWho(e.target.value === "minOff" ? "g:社員" : "g:アルバイト"); }}
+        className={sel} style={{ borderColor: LINE }}>
+        {KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      </select>
+      {(kind === "together" || kind === "apart") && <>
+        {person(a, setA, "1人目")}と{person(b, setB, "2人目")}を
+        <select value={must ? "1" : ""} onChange={(e) => setMust(!!e.target.value)} className={sel} style={{ borderColor: LINE }}>
+          <option value="">なるべく</option><option value="1">必ず</option>
+        </select>
+        {kind === "together" ? "同じ日に" : "別の日に"}
+      </>}
+      {kind === "minOff" && <>{whoSel(["社員"])}の休みは{numIn("日以上")}</>}
+      {kind === "maxDays" && <>{whoSel(["社員", "アルバイト", "全員"])}の出勤は{numIn("日まで")}</>}
+      {kind === "minDays" && <>{whoSel(["社員", "アルバイト", "全員"])}の出勤は{numIn("日以上")}</>}
+      {kind === "maxRun" && <>連勤は{numIn("日まで", "")}</>}
+      {kind === "empSlot" && <>社員の出勤予定を
+        {["prep", "lunch", "dinner"].map((p) => (
+          <label key={p} className="inline-flex items-center gap-0.5">
+            <input type="checkbox" checked={parts.includes(p)} onChange={(e) => setParts(e.target.checked ? [...parts, p] : parts.filter((x) => x !== p))} />
+            {PARTS[p].label}
+          </label>
+        ))}で入れる
+      </>}
+      <Btn small tone="primary" disabled={!line} onClick={add}>追加</Btn>
+    </div>
   );
 }
 

@@ -60,12 +60,12 @@ function findPair(raw, staff) {
 export function parseRules(text, staff) {
   const rules = { together: [], apart: [], minOff: {}, maxDays: {}, minDays: {}, maxRun: null, empSlot: null };
   const lines = [];
-  for (const rawLine of String(text || "").split(/\r?\n/)) {
+  for (const [idx, rawLine] of String(text || "").split(/\r?\n/).entries()) {
     const t = rawLine.trim();
     if (!t || t.startsWith("#") || t.startsWith("//")) continue;
     const s = norm(t).replace(/[。.、,]+$/, "");
-    const ok = (desc) => lines.push({ text: t, ok: true, desc });
-    const ng = (error) => lines.push({ text: t, ok: false, error });
+    const ok = (desc) => lines.push({ idx, text: t, ok: true, desc });
+    const ng = (error) => lines.push({ idx, text: t, ok: false, error });
     let m;
     if ((m = s.match(/^(.+)は(なるべく|できるだけ|必ず)?(一緒|同じ日)(にする|に入れる)?$/))) {
       const p = findPair(m[1], staff);
