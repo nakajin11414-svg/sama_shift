@@ -288,23 +288,28 @@ export const api = {
     check(await supabase.from("requests").update(keep ? { ...keep, status: "approved", desired: desiredFor(r, keep) } : { status: "rejected" }).eq("id", r.id));
   },
   // 自動作成の案を反映する（changes = autoshift.solve の changes）
-  //   未定の希望 → 出勤・休み（案を作った後に誰かが決めた希望は変えない）
-  //   社員の出勤予定 → 出勤（社員の枠）・休み（休み希望）。案を作った後に入った行は上書きしない
-  async applyAutoShift(storeId, changes) {
-    const ids = (on) => changes.filter((c) => c.kind === "req" && c.on === on).map((c) => c.r.id);
-    const emp = (on) => changes.filter((c) => c.kind === "emp" && c.on === on).map((c) => ({
-      staff_id: c.staff.id, store_id: storeId, date: c.day.k, desired: null,
-      ...(on ? { type: c.slot.type, parts: c.slot.parts, start_time: null, end_time: null, status: "approved" }
-             : { type: "off", parts: [], start_time: null, end_time: null, status: "pending" }),
-    }));
+  //   approve / reject: 未定の希望 → 出勤・休み（案を作った後に誰かが決めた希望は変えない）
+  //   move: 未定の希望を別の店舗に移して出勤（両方の店舗に所属する人）
+  //   empWork / empOff: 社員の出勤予定 → 出勤（社員の枠）・休み（休み希望）。案を作った後に入った行は上書きしない
+  async applyAutoShift(changes, recruit = []) {
+    const ids = (kind) => changes.filter((c) => c.kind === kind).map((c) => c.r.id);
     const res = [];
-    for (const [list, status] of [[ids(true), "approved"], [ids(false), "rejected"]]) {
+    for (const [list, status] of [[ids("reject"), "rejected"], [ids("approve"), "approved"]]) {
       for (let i = 0; i < list.length; i += 200) {
         res.push(await supabase.from("requests").update({ status }).in("id", list.slice(i, i + 200)).eq("status", "pending"));
       }
     }
-    const rows = [...emp(true), ...emp(false)];
+    for (const c of changes.filter((x) => x.kind === "move")) {
+      res.push(await supabase.from("requests").update({ store_id: c.store.id, status: "approved" }).eq("id", c.r.id).eq("status", "pending"));
+    }
+    const rows = changes.filter((c) => c.kind === "empWork" || c.kind === "empOff").map((c) => ({
+      staff_id: c.staff.id, store_id: c.store.id, date: c.day.k, desired: null,
+      ...(c.kind === "empWork" ? { type: c.slot.type, parts: c.slot.parts, start_time: null, end_time: null, status: "approved" }
+                               : { type: "off", parts: [], start_time: null, end_time: null, status: "pending" }),
+    }));
     if (rows.length) res.push(await supabase.from("requests").upsert(rows, { onConflict: "staff_id,date,store_id", ignoreDuplicates: true }));
+    // 足りない日を募集中にする（recruit = [{ storeId, date }]）
+    if (recruit.length) res.push(await supabase.from("day_settings").upsert(recruit.map((x) => ({ store_id: x.storeId, date: x.date, recruit: true })), { onConflict: "store_id,date" }));
     check(res.find((r) => r.error) || { error: null });
   },
   // 戻す: 枠を変えていたら元の希望に戻して未定にする
@@ -553,7 +558,7 @@ const TRACKED = {
   moveRequest: ["他店から移す", (a) => [a[0].date]],
   splitShift: ["シフト変更", (a) => [a[0].date]],
   resetRequest: ["戻す", (a) => [a[0].date]],
-  applyAutoShift: ["自動作成の反映", (a) => a[1].map((c) => c.day.k)],
+  applyAutoShift: ["自動作成の反映", (a) => [...a[0].map((c) => c.day.k), ...(a[1] || []).map((x) => x.date)]],
   setDayType: ["区分の変更", (a) => [a[1]]],
   setClosed: ["定休日の変更", (a) => [a[1]]],
   setRecruit: ["募集の切り替え", (a) => [a[1]]],

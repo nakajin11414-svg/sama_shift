@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/data.js";
-import { parseRules, solve, RULE_EXAMPLES, DEFAULT_EMP_SLOT } from "../lib/autoshift.js";
+import { parseRules, solve, RULE_EXAMPLES } from "../lib/autoshift.js";
 import { PARTS, LINE, RED, NAVY, STATUS, OFF_WISH, fmt, pad, dayColor, slotShort, slotStyle } from "../lib/util.js";
 import { Btn, Card } from "../ui.jsx";
 
-// シフト管理の「自動作成」: 条件を書いて案を作り、確認してから反映する
+// シフト管理の「自動作成」: 条件を選んで案を作り、確認してから反映する
+//   対象は「この店舗だけ」か「全店舗まとめて」（両方の店舗に所属する人は、足りない方の店舗にも回せる）
 export function AutoShiftPanel({ data, days, mk }) {
   const S = data.store;
+  const multi = data.allStores.length > 1;
   const [open, setOpen] = useState(false);
+  const [scope, setScope] = useState("one"); // "one" = この店舗だけ / "all" = 全店舗まとめて
   const [text, setText] = useState(S.auto_rules || "");
   const [plan, setPlan] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [recruitShort, setRecruitShort] = useState(true); // 反映するとき、足りない日を募集中にする
   useEffect(() => { setText(S.auto_rules || ""); }, [S.id, S.auto_rules]);
-  useEffect(() => { setPlan(null); }, [S.id, mk]);
+  useEffect(() => { setPlan(null); }, [S.id, mk, scope]);
   const parsed = useMemo(() => parseRules(text, data.staffInStore), [text, data.staffInStore]);
   const save = (v = text) => { if (v !== (S.auto_rules || "")) api.updateStore(S.id, { auto_rules: v }); };
   // 条件の追加・削除（保存の形は1行1文のまま）
@@ -21,21 +25,33 @@ export function AutoShiftPanel({ data, days, mk }) {
   const removeLine = (idx) => setAndSave(text.split(/\r?\n/).filter((_, i) => i !== idx).filter((l) => l.trim()).join("\n"));
   const [freeText, setFreeText] = useState(false);
 
+  // 対象の店舗（表示中の店舗が先頭）と、店舗ごとの条件（表示中の店舗は編集中の内容）
+  const all = multi && scope === "all";
+  const Ds = all ? data.allStores : [data];
+  const others = all ? data.otherStores.map((D) => ({ D, p: parseRules(D.store.auto_rules || "", D.staffInStore) })) : [];
   const t0 = new Date();
   const today = `${t0.getFullYear()}-${pad(t0.getMonth() + 1)}-${pad(t0.getDate())}`;
   const make = () => {
     setBusy(true);
     // 計算中の表示を先に出す
-    setTimeout(() => { setPlan(solve(data, days, parsed.rules, today)); setBusy(false); }, 30);
+    setTimeout(() => {
+      try { setPlan({ ...solve(Ds, days, [parsed.rules, ...others.map((o) => o.p.rules)], today), multi: all }); }
+      finally { setBusy(false); }
+    }, 30);
   };
   const apply = async () => {
     const n = plan.changes.length;
-    if (!confirm(`${S.name} の ${mk.replace("-", "年")}月に、この案（${n}件）を反映しますか？\n決定済みの出勤・休みは変わりません。`)) return;
+    const where = all ? Ds.map((D) => D.store.name).join("・") : S.name;
+    // 足りない日のうち、まだ募集中でない日
+    const recruit = recruitShort ? plan.report.short.filter(({ store, d }) => !data.allStores.find((D) => D.store.id === store.id)?.isRecruit(d.k)).map(({ store, d }) => ({ storeId: store.id, date: d.k })) : [];
+    if (!n && !recruit.length) { setPlan(null); return; }
+    if (!confirm(`${where} の ${mk.replace("-", "年")}月に、この案（${n}件）を反映しますか？${recruit.length ? `\n足りない ${recruit.length} 日を募集中にします。` : ""}\n決定済みの出勤・休みは変わりません。反映した後も「元に戻す」で戻せます。`)) return;
     setBusy(true);
-    try { await api.applyAutoShift(S.id, plan.changes); setPlan(null); } finally { setBusy(false); }
+    try { await api.applyAutoShift(plan.changes, recruit); setPlan(null); } finally { setBusy(false); }
   };
 
   const ngCount = parsed.lines.filter((l) => !l.ok).length;
+  const beforeDeadline = Ds.filter((D) => D.deadline && !D.deadlinePassed).map((D) => D.store.name);
   return (
     <Card className="px-4 py-3 mb-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -45,6 +61,18 @@ export function AutoShiftPanel({ data, days, mk }) {
       {open && (
         <div className="mt-3 flex flex-wrap gap-4 items-start">
           <div className="flex-1 min-w-[min(20rem,100%)]">
+            {multi && (
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                <span className="text-xs opacity-70">対象</span>
+                <div className="flex rounded overflow-hidden text-xs" style={{ border: `1px solid ${LINE}` }}>
+                  {[["one", `${S.name}だけ`], ["all", `全店舗まとめて（${data.allStores.map((D) => D.store.name).join("・")}）`]].map(([v, l]) => (
+                    <button key={v} onClick={() => setScope(v)} className="px-3 py-1.5"
+                      style={scope === v ? { background: NAVY, color: "#fff" } : { background: "#fff" }}>{l}</button>
+                  ))}
+                </div>
+                {all && <span className="text-xs opacity-60 basis-full">両方の店舗に所属している人は、希望を出した店舗のほか、人が足りないもう一方の店舗にも同じ枠で回します（同じ日はどちらか1店舗）。</span>}
+              </div>
+            )}
             <div className="text-xs opacity-70 mb-1">条件（{S.name}用に保存されます）</div>
             {parsed.lines.length === 0 ? <div className="text-xs opacity-60 mb-1">条件はまだありません。下で選んで追加してください（なくても案は作れます）。</div> : (
               <ul className="mb-2 space-y-1">
@@ -75,13 +103,20 @@ export function AutoShiftPanel({ data, days, mk }) {
                 <li>名前の「さん」は付けても付けなくてもかまいません。日数は全店舗の出勤で数えます</li>
               </ul>
             </details>
+            {others.map(({ D, p }) => (
+              <div key={D.store.id} className="mt-2 text-xs">
+                <span className="opacity-70">{D.store.name}の条件（{D.store.name}を表示すると編集できます）：</span>
+                {p.lines.filter((l) => l.ok).length === 0 ? <span className="opacity-60">なし</span>
+                  : <span>{p.lines.filter((l) => l.ok).map((l) => l.desc).join("／")}</span>}
+              </div>
+            ))}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <Btn tone="primary" disabled={busy} onClick={make}>{busy ? "計算中…" : plan ? "作り直す" : "案を作る"}</Btn>
               {ngCount > 0 && <span className="text-xs" style={{ color: RED }}>赤い条件（{ngCount}件）は使いません</span>}
-              {data.deadline && !data.deadlinePassed && <span className="text-xs opacity-70">締切前です。この後に届く希望は案に入りません</span>}
+              {beforeDeadline.length > 0 && <span className="text-xs opacity-70">{beforeDeadline.join("・")}は締切前です。この後に届く希望は案に入りません</span>}
             </div>
           </div>
-          {plan && <PlanView plan={plan} busy={busy} onApply={apply} onCancel={() => setPlan(null)} empSlot={parsed.rules.empSlot || DEFAULT_EMP_SLOT} />}
+          {plan && <PlanView plan={plan} busy={busy} onApply={apply} onCancel={() => setPlan(null)} recruit={recruitShort} setRecruit={setRecruitShort} />}
         </div>
       )}
     </Card>
@@ -170,12 +205,14 @@ function RuleBuilder({ staff, onAdd }) {
   );
 }
 
-function PlanView({ plan, busy, onApply, onCancel, empSlot }) {
-  const { changes, report } = plan;
-  if (!changes.length) return (
+const WORK_KINDS = ["approve", "move", "empWork"];
+function PlanView({ plan, busy, onApply, onCancel, recruit, setRecruit }) {
+  const { changes, report, multi } = plan;
+  if (!changes.length && !report.short.length) return (
     <div className="flex-1 min-w-[min(20rem,100%)] text-sm opacity-70">決めるものがありません（今日以降に未定の希望も、社員の出勤予定もありません）。</div>
   );
-  const cnt = (kind, on) => changes.filter((c) => c.kind === kind && c.on === on).length;
+  const cnt = (...kinds) => changes.filter((c) => kinds.includes(c.kind)).length;
+  const mark = (store) => (multi ? store.name.slice(0, 1) : "");
   // 日ごとにまとめる
   const byDay = [];
   for (const c of changes) {
@@ -184,12 +221,14 @@ function PlanView({ plan, busy, onApply, onCancel, empSlot }) {
     g.items.push(c);
   }
   byDay.sort((a, b) => (a.d.k < b.d.k ? -1 : 1));
-  const chip = (c) => {
-    const st = c.on ? slotStyle(c.kind === "emp" ? empSlot : c.r) : c.kind === "emp" ? OFF_WISH : STATUS.rejected;
-    const label = c.on ? slotShort(c.kind === "emp" ? empSlot : c.r) : "休";
+  const chip = (c, j) => {
+    const on = WORK_KINDS.includes(c.kind);
+    const st = on ? slotStyle(c.slot) : c.kind === "empOff" ? OFF_WISH : STATUS.rejected;
+    const label = on ? mark(c.store) + slotShort(c.slot) : "休";
     return (
-      <span key={`${c.staff.id}`} className="inline-flex items-center gap-0.5 mr-2 whitespace-nowrap" style={{ opacity: c.on ? 1 : 0.6, textDecoration: c.on ? undefined : "line-through" }}>
-        {c.staff.name}<span className="px-1 rounded text-xs" style={{ background: st.bg, color: st.fg }}>{label}</span>
+      <span key={`${c.staff.id}:${j}`} className="inline-flex items-center gap-0.5 mr-2 whitespace-nowrap" style={{ opacity: on ? 1 : 0.6, textDecoration: on ? undefined : "line-through" }}
+        title={c.kind === "move" ? `${c.staff.name}さんの希望を${c.store.name}に回します` : undefined}>
+        {c.staff.name}<span className="px-1 rounded text-xs" style={{ background: st.bg, color: st.fg, outline: c.kind === "move" ? `1.5px solid ${NAVY}` : undefined }}>{c.kind === "move" && "→"}{label}</span>
       </span>
     );
   };
@@ -197,7 +236,10 @@ function PlanView({ plan, busy, onApply, onCancel, empSlot }) {
     <div className="flex-1 min-w-[min(24rem,100%)]">
       <div className="flex flex-wrap items-center gap-2 mb-2">
         <span className="font-medium">案</span>
-        <span className="text-xs opacity-70">未定の希望 → 出勤 {cnt("req", true)}・休み {cnt("req", false)}{(cnt("emp", true) + cnt("emp", false)) > 0 && `　社員の出勤予定 → 出勤 ${cnt("emp", true)}・休み ${cnt("emp", false)}`}</span>
+        <span className="text-xs opacity-70">
+          未定の希望 → 出勤 {cnt("approve", "move")}{cnt("move") > 0 && `（うち別の店舗に回す ${cnt("move")}）`}・休み {cnt("reject")}
+          {cnt("empWork", "empOff") > 0 && `　社員の出勤予定 → 出勤 ${cnt("empWork")}・休み ${cnt("empOff")}`}
+        </span>
         <span className="ml-auto flex gap-1">
           <Btn small tone="primary" disabled={busy} onClick={onApply}>反映する</Btn>
           <Btn small disabled={busy} onClick={onCancel}>やめる</Btn>
@@ -207,24 +249,30 @@ function PlanView({ plan, busy, onApply, onCancel, empSlot }) {
       <div className="text-xs space-y-1 mb-2 px-2 py-1.5 rounded" style={{ background: "#F4F6F8" }}>
         <div>
           <b style={{ color: report.short.length ? RED : "#0F3A24" }}>人数が足りない日：{report.short.length}日</b>
-          {report.short.length > 0 && <span className="ml-1">（{report.short.map(({ d, lack }) => `${fmt(d.k)} ${lack.map(([p, n]) => `${PARTS[p].short}-${n}`).join("")}`).join("、")}）</span>}
+          {report.short.length > 0 && <span className="ml-1">（{report.short.map(({ store, d, lack }) => `${multi ? store.name : ""}${fmt(d.k)} ${lack.map(([p, n]) => `${PARTS[p].short}-${n}`).join("")}`).join("、")}）</span>}
         </div>
-        {report.skill.length > 0 && <div style={{ color: RED }}>配達・厨房・仕込みが足りない日：{report.skill.map(({ d }) => fmt(d.k)).join("、")}</div>}
-        {report.pairs.map((p) => <div key={p.label}>{p.label}（{p.together ? "一緒" : "別"}）：同じ日 {p.same}日</div>)}
+        {report.short.length > 0 && (
+          <label className="flex items-center gap-1">
+            <input type="checkbox" checked={recruit} onChange={(e) => setRecruit(e.target.checked)} />
+            反映するとき、足りない日を「募集中」にする（あとで「募集を告知」でLINEに送れます）
+          </label>
+        )}
+        {report.skill.length > 0 && <div style={{ color: RED }}>配達・厨房・仕込みが足りない日：{report.skill.map(({ store, d }) => `${multi ? store.name : ""}${fmt(d.k)}`).join("、")}</div>}
+        {report.pairs.map((p) => <div key={p.label + p.together}>{p.label}（{p.together ? "一緒" : "別"}）：同じ日 {p.same}日</div>)}
         {report.broken.length > 0 && (
           <div style={{ color: RED }}>守れなかった条件：{report.broken.join("／")}</div>
         )}
         <div className="opacity-80">
-          出勤日数：{report.people.filter((x) => x.days > 0).map((x) => `${x.s.name} ${x.days}`).join("・")}
+          出勤日数（全店舗）：{report.people.filter((x) => x.days > 0).map((x) => `${x.s.name} ${x.days}`).join("・")}
         </div>
       </div>
 
-      <div className="text-xs opacity-60 mb-1">変わるところ（取り消し線は休み）</div>
+      <div className="text-xs opacity-60 mb-1">変わるところ（取り消し線は休み{multi ? "。枠の前の1文字は店舗、「→」は希望と別の店舗に回す人" : ""}）</div>
       <ul className="max-h-80 overflow-y-auto divide-y text-sm" style={{ borderColor: "#EEF1F3" }}>
         {byDay.map(({ d, items }) => (
           <li key={d.k} className="py-1 flex gap-2">
             <span className="tabular-nums w-16 shrink-0" style={{ color: dayColor(d, false) }}>{fmt(d.k)}</span>
-            <span className="flex flex-wrap">{[...items].sort((a, b) => b.on - a.on).map(chip)}</span>
+            <span className="flex flex-wrap">{[...items].sort((a, b) => WORK_KINDS.includes(b.kind) - WORK_KINDS.includes(a.kind) || (a.store.name < b.store.name ? -1 : 1)).map(chip)}</span>
           </li>
         ))}
       </ul>

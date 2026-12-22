@@ -1,9 +1,10 @@
 // シフトの自動作成（管理者の条件を入れて案を作る。ブラウザの中で計算する）
 //   parseRules(text, staff) … 決まった書き方の条件文を読み取る
-//   solve(D, days, rules, today) … 表示中の店舗・月の案を作る
+//   solve(Ds, days, rulesList, today) … 1店舗、または複数店舗をまとめて、表示中の月の案を作る
 // 決めるもの:
-//   ・この店舗の「未定」の出勤希望 → 出勤 or 休み（希望の枠のまま）
-//   ・社員の「出勤予定」（休み希望も他店の予定もない日） → 出勤（社員の枠）or 休み（休み希望として入れる）
+//   ・「未定」の出勤希望 → 出勤 or 休み（希望の枠のまま）。複数店舗をまとめるときは、両方に所属する人を
+//     希望を出していない方の店舗に回すこともある（同じ日はどちらか1店舗）
+//   ・社員の「出勤予定」（休み希望もどの店舗の予定もない日） → どの店舗で出勤（社員の枠）or 休み（休み希望として入れる）
 // 決定済みの出勤・休み、休み希望、運営の出勤予定、今日より前の日、定休日は変えない
 import { covers, PART_KEYS, PARTS, skillShortage } from "./util.js";
 
@@ -116,82 +117,140 @@ export function parseRules(text, staff) {
 
 // ---------- 案を作る ----------
 // 点数（小さいほど良い）
+// 条件（休み・出勤日数・連勤・必ず一緒／別）を最優先にし、その中で人数をできるだけ満たす
+// （条件を守ると足りない日は、募集で埋める前提）
 const W = {
+  minOff: 100000,  // 休みが下限より1日少ない
+  maxDays: 100000, // 出勤が上限より1日多い
+  minDays: 100000, // 出勤が下限より1日少ない
+  run: 100000,     // 連勤が上限より1日長い
+  pairMust: 100000, // 必ず一緒／別（1日ごと）
   short: 1000,     // 基準人数に1人足りない（1枠ごと）
-  over: 50,        // 基準人数より1人多い
   skill: 300,      // デリバリー・厨房・仕込みが1人足りない
-  minOff: 2000,    // 休みが下限より1日少ない
   extraOff: 200,   // 社員の休みが設定より1日多い（なるべく出勤にする）
-  maxDays: 2000,   // 出勤が上限より1日多い
-  minDays: 500,    // 出勤が下限より1日少ない
-  run: 1500,       // 連勤が上限より1日長い
+  over: 50,        // 基準人数より1人多い
   pair: 40,        // なるべく一緒／別（1日ごと）
-  pairMust: 3000,  // 必ず一緒／別
   fair: 3,         // アルバイトの出勤日数をならす（日数の2乗）
   grant: 1,        // 希望をかなえる（同じ点なら出勤に）
   trainee: 20,     // 研修中の希望はなるべくかなえる
-  conflict: 5000,  // 同じ日に他店で出勤が決まっている
+  move: 5,         // 希望を出した店舗とは別の店舗に回す（同じ点なら希望の店舗に）
 };
 export const DEFAULT_EMP_SLOT = { type: "parts", parts: ["lunch", "dinner"] };
 
-export function solve(D, days, rules, today) {
-  const N = days.length;
-  const staff = D.staffInStore;
-  const empSlot = rules.empSlot || DEFAULT_EMP_SLOT;
-  const isPT = (s) => (s.position || "part_time") === "part_time";
-  const minOffOf = (s) => rules.minOff[s.id] ?? (s.position === "employee" ? D.employeeDaysOff : null);
-  const closed = days.map((d) => D.isClosed(d));
-  const target = days.map((d) => d.k >= today && !D.isClosed(d));
+// 複数店舗の条件をまとめる（上限は小さい方、下限は大きい方）
+export function mergeRules(list) {
+  const r = { together: [], apart: [], minOff: {}, maxDays: {}, minDays: {}, maxRun: null, empSlot: null };
+  const keep = (obj, k, v, f) => { obj[k] = obj[k] == null ? v : f(obj[k], v); };
+  for (const x of list) {
+    r.together.push(...x.together);
+    r.apart.push(...x.apart);
+    for (const [k, v] of Object.entries(x.minOff)) keep(r.minOff, k, v, Math.max);
+    for (const [k, v] of Object.entries(x.maxDays)) keep(r.maxDays, k, v, Math.min);
+    for (const [k, v] of Object.entries(x.minDays)) keep(r.minDays, k, v, Math.max);
+    if (x.maxRun != null) r.maxRun = r.maxRun == null ? x.maxRun : Math.min(r.maxRun, x.maxRun);
+  }
+  return r;
+}
 
-  // 人ごとの出勤（any = どこかの店舗で出勤 / here = この店舗で出勤）
-  const P = staff.map((s) => {
-    const any = new Array(N).fill(0), here = new Array(N).fill(0);
+// Ds = 案を作る店舗のデータ（data.allStores の要素。1つなら1店舗だけ）
+// rulesList = 店舗ごとの条件（parseRules の rules。Ds と同じ順）
+// 複数店舗のとき、両方の店舗に所属している人は、希望を出していない方の店舗にも回せる（同じ日はどちらか1店舗）
+export function solve(Ds, days, rulesList, today) {
+  const N = days.length;
+  const rules = mergeRules(rulesList);
+  const empSlots = Ds.map((_, k) => rulesList[k]?.empSlot || DEFAULT_EMP_SLOT);
+  const D0 = Ds[0];
+  const isPT = (s) => (s.position || "part_time") === "part_time";
+  const minOffOf = (s) => rules.minOff[s.id] ?? (s.position === "employee" ? D0.employeeDaysOff : null);
+  const closed = Ds.map((D) => days.map((d) => D.isClosed(d)));
+  const future = days.map((d) => d.k >= today);
+  const storeIx = Object.fromEntries(Ds.map((D, k) => [D.store.id, k]));
+
+  // 案に入る人（どれかの店舗の名簿にいる人）と、その人が所属する店舗
+  const staffMap = new Map();
+  Ds.forEach((D, k) => D.staffInStore.forEach((s) => {
+    if (!staffMap.has(s.id)) staffMap.set(s.id, { s, stores: [] });
+    staffMap.get(s.id).stores.push(k);
+  }));
+  // 人ごとの出勤（any = どこかの店舗で出勤 / here[k] = 店舗 k で出勤）
+  const P = [...staffMap.values()].map(({ s, stores }) => {
+    const any = new Array(N).fill(0), here = Ds.map(() => new Array(N).fill(0));
     days.forEach((d, i) => {
-      if ((D.requestsAll[s.id]?.[d.k] || []).some((r) => r.status === "approved" && r.type !== "off")) any[i] = 1;
-      const r = D.requests[s.id]?.[d.k];
-      if (r && r.status === "approved" && r.type !== "off") here[i] = 1;
+      for (const r of D0.requestsAll[s.id]?.[d.k] || []) {
+        if (r.status !== "approved" || r.type === "off") continue;
+        any[i] = 1;
+        if (storeIx[r.store_id] != null) here[storeIx[r.store_id]][i] = 1;
+      }
     });
-    return { s, any, here, pairs: [] };
+    return { s, stores, any, here, pairs: [] };
   });
   const pi = Object.fromEntries(P.map((x, i) => [x.s.id, i]));
-  for (const [list, sign] of [[rules.together, -1], [rules.apart, 1]]) {
+  // 一緒／別の組み合わせ（together: 一緒 / must: 必ず）
+  for (const [list, together] of [[rules.together, true], [rules.apart, false]]) {
     for (const r of list) {
       if (pi[r.a] == null || pi[r.b] == null) continue;
-      const w = sign * (r.must ? W.pairMust : W.pair);
-      P[pi[r.a]].pairs.push({ o: pi[r.b], w });
-      P[pi[r.b]].pairs.push({ o: pi[r.a], w });
+      P[pi[r.a]].pairs.push({ o: pi[r.b], together, must: r.must });
+      P[pi[r.b]].pairs.push({ o: pi[r.a], together, must: r.must });
     }
   }
 
-  // 日ごと・枠ごとの人数（今の出勤から始める）
-  const C = days.map((d) => Object.fromEntries(PART_KEYS.map((p) => {
+  // 店舗・日・枠ごとの人数（今の出勤から始める）
+  const C = Ds.map((D) => days.map((d) => Object.fromEntries(PART_KEYS.map((p) => {
     const c = D.counts[d.k][p];
     return [p, { n: c.n, onlyDelivery: c.onlyDelivery, onlyKitchen: c.onlyKitchen, both: c.both, prepper: c.prepper }];
-  })));
+  }))));
+  const rule = Ds.map((D) => days.map((d) => D.ruleFor(d)));
+  const partsIn = (k, slot) => PART_KEYS.filter((p) => covers(slot, p, Ds[k].windows));
 
-  // 決めるもの
+  // 決めるもの: 人・日ごとに「休み」か「どの店舗で出勤するか」（opts[0] = 休み）
+  //   opt = { k: 店舗, slot, parts, r: 元の希望, move: 希望と別の店舗に回す, emp: 社員の出勤予定 }
   const vars = [];
-  P.forEach((x, si) => {
+  const fixed = []; // 選ぶ余地のない変更（同じ日に出勤が決まっている人の未定の希望 → 休み）
+  P.forEach((x, xi) => {
     const s = x.s;
     days.forEach((d, i) => {
-      if (!target[i]) return;
-      const r = D.requests[s.id]?.[d.k];
-      if (r && r.status === "pending" && r.type !== "off") {
-        const conflict = (D.requestsAll[s.id]?.[d.k] || []).some((o) => o.store_id !== D.store.id && o.status === "approved" && o.type !== "off");
-        vars.push({ kind: "req", si, i, r, parts: PART_KEYS.filter((p) => covers(r, p, D.windows)), conflict, on: false });
-      } else if (!r && s.position === "employee" && !D.sharedOf(s.id, d.k)) {
-        vars.push({ kind: "emp", si, i, slot: empSlot, parts: PART_KEYS.filter((p) => covers(empSlot, p, D.windows)), conflict: false, on: false });
+      if (!future[i]) return;
+      const all = D0.requestsAll[s.id]?.[d.k] || [];
+      const mine = all.filter((r) => storeIx[r.store_id] != null);
+      const pend = mine.filter((r) => r.status === "pending" && r.type !== "off" && !closed[storeIx[r.store_id]][i]);
+      if (x.any[i]) { // すでにどこかで出勤 → 未定の希望は休み
+        for (const r of pend) fixed.push({ kind: "reject", staff: s, day: d, r });
+        return;
+      }
+      const opts = [{ k: null }];
+      if (pend.length) {
+        for (const r of pend) {
+          const k = storeIx[r.store_id];
+          opts.push({ k, slot: r, parts: partsIn(k, r), r });
+        }
+        // 両方の店舗に所属していて、もう一方の店舗にその日の行がなければ、同じ枠で回せる
+        if (Ds.length > 1 && !all.some((r) => r.type === "off")) {
+          for (const k of x.stores) {
+            if (closed[k][i] || all.some((r) => storeIx[r.store_id] === k)) continue;
+            const r = pend[0];
+            opts.push({ k, slot: r, parts: partsIn(k, r), r, move: true });
+          }
+        }
+        vars.push({ xi, i, d, opts, v: 0, pend });
+      } else if (s.position === "employee" && all.length === 0) {
+        for (const k of x.stores) {
+          if (closed[k][i]) continue;
+          const slot = empSlots[k];
+          opts.push({ k, slot, parts: partsIn(k, slot), emp: true });
+        }
+        if (opts.length > 1) vars.push({ xi, i, d, opts, v: 0, emp: true });
       }
     });
   });
 
-  const apply = (v, sign) => {
-    const x = P[v.si];
-    x.any[v.i] += sign;
-    x.here[v.i] += sign;
+  const apply = (vr, o, sign) => {
+    if (o.k == null) return;
+    const x = P[vr.xi];
+    x.any[vr.i] += sign;
+    x.here[o.k][vr.i] += sign;
     if (x.s.position === "trainee") return; // 研修中は人数に数えない
-    for (const p of v.parts) {
-      const c = C[v.i][p];
+    for (const p of o.parts) {
+      const c = C[o.k][vr.i][p];
       c.n += sign;
       if (x.s.can_delivery && x.s.can_kitchen) c.both += sign;
       else if (x.s.can_delivery) c.onlyDelivery += sign;
@@ -200,15 +259,14 @@ export function solve(D, days, rules, today) {
     }
   };
 
-  const rule = days.map((d) => D.ruleFor(d));
-  const dayPen = (i) => {
-    if (closed[i]) return 0;
+  const dayPen = (k, i) => {
+    if (closed[k][i]) return 0;
     let pen = 0;
     for (const p of PART_KEYS) {
-      const c = C[i][p], need = rule[i][p] || 0;
+      const c = C[k][i][p], ru = rule[k][i], need = ru[p] || 0;
       pen += W.short * Math.max(0, need - c.n) + W.over * Math.max(0, c.n - need);
       if (need > 0 || c.n > 0) {
-        const sh = skillShortage(c, rule[i], p);
+        const sh = skillShortage(c, ru, p);
         pen += W.skill * (sh.delivery + sh.kitchen + sh.either + sh.prepper);
       }
     }
@@ -238,66 +296,122 @@ export function solve(D, days, rules, today) {
     if (isPT(s)) pen += W.fair * n * n;
     return pen;
   };
+  // 一緒／別: 同じ日に同じ店舗で出勤しているか
+  //   必ず一緒 = 片方だけ出勤の日を作らない / なるべく一緒 = 同じ日を増やす / 別 = 同じ日を作らない（減らす）
   const pairPen = (x, i) => {
-    if (!(x.here[i] > 0)) return 0;
     let pen = 0;
-    for (const { o, w } of x.pairs) if (P[o].here[i] > 0) pen += w;
+    for (const { o, together, must } of x.pairs) {
+      const same = Ds.some((_, k) => x.here[k][i] > 0 && P[o].here[k][i] > 0);
+      if (!together) { if (same) pen += must ? W.pairMust : W.pair; continue; }
+      if (!must) { if (same) pen -= W.pair; continue; }
+      const xw = Ds.some((_, k) => x.here[k][i] > 0), ow = Ds.some((_, k) => P[o].here[k][i] > 0);
+      if ((xw || ow) && !same) pen += W.pairMust;
+    }
     return pen;
   };
-  const ownPen = (v) => {
-    if (!v.on) return 0;
-    let pen = -(P[v.si].s.position === "trainee" ? W.trainee : W.grant);
-    if (v.conflict) pen += W.conflict;
+  const ownPen = (vr) => {
+    const o = vr.opts[vr.v];
+    if (o.k == null || o.emp) return 0;
+    return -(P[vr.xi].s.position === "trainee" ? W.trainee : W.grant) + (o.move ? W.move : 0);
+  };
+  const local = (vr) => {
+    let pen = staffPen(P[vr.xi]) + pairPen(P[vr.xi], vr.i) + ownPen(vr);
+    for (const o of vr.opts) if (o.k != null) pen += dayPen(o.k, vr.i);
     return pen;
   };
-  const local = (v) => dayPen(v.i) + staffPen(P[v.si]) + pairPen(P[v.si], v.i) + ownPen(v);
-  const flip = (v) => { v.on = !v.on; apply(v, v.on ? 1 : -1); };
+  const set = (vr, v) => { apply(vr, vr.opts[vr.v], -1); vr.v = v; apply(vr, vr.opts[v], 1); };
 
-  const metrics = () => report(D, days, rules, P, C, target, minOffOf, worked, runsOver);
-  if (!vars.length) return { changes: [], report: metrics(), vars: 0 };
+  // 「必ず一緒」の相手は一緒に動かす（片方だけ入れ替えると条件を破るので、2人同時に出勤・休みにする）
+  const varAt = new Map(vars.map((vr) => [`${vr.xi}|${vr.i}`, vr]));
+  const moves = (vr, nv) => {
+    const out = [[vr, nv]];
+    const k = vr.opts[nv].k;
+    for (const { o, together, must } of P[vr.xi].pairs) {
+      if (!together || !must) continue;
+      const pv = varAt.get(`${o}|${vr.i}`);
+      if (!pv) continue;
+      let pvn = k == null ? 0 : pv.opts.findIndex((op) => op.k === k);
+      if (pvn < 0) pvn = 0;
+      if (pvn !== pv.v) out.push([pv, pvn]);
+    }
+    return out;
+  };
+  // moves を試す: 点数の差を返し、元に戻せるようにする
+  const tryMoves = (mv) => {
+    const b = mv.reduce((a, [u]) => a + local(u), 0);
+    const olds = mv.map(([u]) => [u, u.v]);
+    for (const [u, v] of mv) set(u, v);
+    const dlt = mv.reduce((a, [u]) => a + local(u), 0) - b;
+    return { dlt, undo: () => { for (let j = olds.length - 1; j >= 0; j--) set(olds[j][0], olds[j][1]); } };
+  };
 
-  // 焼きなまし: ランダムに1つ入れ替えて、良くなれば（悪くなっても時々）採用する。一番良かった案を残す
-  // （一番良い案の記録は、入れ替えのたびではなく一定回数ごとに取る）
-  let total = 0, best = 0, bestOn = vars.map((v) => v.on);
-  const iters = Math.min(400000, vars.length * 600);
-  const every = Math.max(50, vars.length);
-  for (let it = 0; it < iters; it++) {
-    const T = 300 * Math.pow(0.5 / 300, it / iters);
-    const v = vars[(Math.random() * vars.length) | 0];
-    const b = local(v);
-    flip(v);
-    const d = local(v) - b;
-    if (d <= 0 || Math.random() < Math.exp(-d / T)) total += d;
-    else flip(v);
-    if (it % every === 0 && total < best) { best = total; bestOn = vars.map((u) => u.on); }
-  }
-  if (total < best) bestOn = vars.map((u) => u.on);
-  vars.forEach((v, k) => { if (v.on !== bestOn[k]) flip(v); });
-  // 仕上げ: 1つずつ入れ替えて良くなるものがなくなるまで
-  for (let improved = true, pass = 0; improved && pass < 20; pass++) {
-    improved = false;
-    for (const v of vars) {
-      const b = local(v);
-      flip(v);
-      if (local(v) < b) improved = true; else flip(v);
+  if (vars.length) {
+    // 焼きなまし: ランダムに1つ選び直して、良くなれば（悪くなっても時々）採用する。一番良かった案を残す
+    // （一番良い案の記録は、選び直すたびではなく一定回数ごとに取る）
+    let total = 0, best = 0, bestV = vars.map((vr) => vr.v);
+    const iters = Math.min(500000, vars.length * 700);
+    const every = Math.max(50, vars.length);
+    for (let it = 0; it < iters; it++) {
+      const T = 300 * Math.pow(0.5 / 300, it / iters);
+      const vr = vars[(Math.random() * vars.length) | 0];
+      let nv = (Math.random() * (vr.opts.length - 1)) | 0;
+      if (nv >= vr.v) nv++;
+      const { dlt, undo } = tryMoves(moves(vr, nv));
+      if (dlt <= 0 || Math.random() < Math.exp(-dlt / T)) total += dlt;
+      else undo();
+      if (it % every === 0 && total < best) { best = total; bestV = vars.map((u) => u.v); }
+    }
+    if (total < best) bestV = vars.map((u) => u.v);
+    vars.forEach((vr, j) => { if (vr.v !== bestV[j]) set(vr, bestV[j]); });
+    // 仕上げ: 1つずつ一番良い選び方にして、良くなるものがなくなるまで
+    for (let improved = true, pass = 0; improved && pass < 20; pass++) {
+      improved = false;
+      for (const vr of vars) {
+        let bestMv = null, bestD = 0;
+        for (let v = 0; v < vr.opts.length; v++) {
+          if (v === vr.v) continue;
+          const mv = moves(vr, v);
+          const { dlt, undo } = tryMoves(mv);
+          undo();
+          if (dlt < bestD) { bestD = dlt; bestMv = mv; }
+        }
+        if (bestMv) { tryMoves(bestMv); improved = true; }
+      }
     }
   }
 
-  const changes = vars.map((v) => ({ kind: v.kind, on: v.on, staff: P[v.si].s, day: days[v.i], r: v.r, slot: v.slot }));
-  return { changes, report: metrics(), vars: vars.length };
+  // 変更の一覧
+  //   approve: 希望の店舗で出勤 / reject: 休み / move: 別の店舗に回して出勤
+  //   empWork: 社員の出勤予定を出勤 / empOff: 社員の出勤予定を休み（休み希望として、所属店舗のうち最初の店舗に入れる）
+  const changes = [...fixed];
+  for (const vr of vars) {
+    const x = P[vr.xi], o = vr.opts[vr.v];
+    const base = { staff: x.s, day: vr.d };
+    if (vr.emp) {
+      changes.push(o.k == null ? { ...base, kind: "empOff", store: Ds[x.stores[0]].store, slot: null }
+        : { ...base, kind: "empWork", store: Ds[o.k].store, slot: o.slot });
+      continue;
+    }
+    for (const r of vr.pend) {
+      if (o.r === r && !o.move) changes.push({ ...base, kind: "approve", r, store: Ds[o.k].store, slot: r });
+      else if (o.r === r && o.move) changes.push({ ...base, kind: "move", r, store: Ds[o.k].store, slot: r });
+      else changes.push({ ...base, kind: "reject", r, store: Ds[storeIx[r.store_id]].store, slot: r });
+    }
+  }
+  return { changes, report: report(Ds, days, rules, P, C, rule, closed, future, minOffOf, worked, runsOver), vars: vars.length };
 }
 
-// 案の結果（足りない枠・社員の休み・条件を守れなかったところ）
-function report(D, days, rules, P, C, target, minOffOf, worked, runsOver) {
+// 案の結果（店舗ごとの足りない枠・守れなかった条件・一緒／別の日数・出勤日数）
+function report(Ds, days, rules, P, C, rule, closed, future, minOffOf, worked, runsOver) {
   const short = [], skill = [];
-  days.forEach((d, i) => {
-    if (!target[i]) return;
-    const rule = D.ruleFor(d);
-    const lack = PART_KEYS.map((p) => [p, (rule[p] || 0) - C[i][p].n]).filter(([, n]) => n > 0);
-    if (lack.length) short.push({ d, lack });
-    const sk = PART_KEYS.filter((p) => ((rule[p] || 0) > 0 || C[i][p].n > 0) && skillShortage(C[i][p], rule, p).any);
-    if (sk.length) skill.push({ d, parts: sk });
-  });
+  Ds.forEach((D, k) => days.forEach((d, i) => {
+    if (!future[i] || closed[k][i]) return;
+    const ru = rule[k][i];
+    const lack = PART_KEYS.map((p) => [p, (ru[p] || 0) - C[k][i][p].n]).filter(([, n]) => n > 0);
+    if (lack.length) short.push({ store: D.store, d, lack });
+    const sk = PART_KEYS.filter((p) => ((ru[p] || 0) > 0 || C[k][i][p].n > 0) && skillShortage(C[k][i][p], ru, p).any);
+    if (sk.length) skill.push({ store: D.store, d, parts: sk });
+  }));
   const byId = Object.fromEntries(P.map((x) => [x.s.id, x]));
   const broken = [];
   const people = P.map((x) => ({ s: x.s, days: worked(x), off: days.length - worked(x) }));
@@ -314,10 +428,17 @@ function report(D, days, rules, P, C, target, minOffOf, worked, runsOver) {
     .filter((r) => byId[r.a] && byId[r.b])
     .map((r) => {
       const a = byId[r.a], b = byId[r.b];
-      const same = days.filter((_, i) => a.here[i] > 0 && b.here[i] > 0).length;
+      const same = days.filter((_, i) => Ds.some((_, k) => a.here[k][i] > 0 && b.here[k][i] > 0)).length;
       const label = `${a.s.name}さんと${b.s.name}さん`;
       if (r.must && !r.together && same) broken.push(`${label}：同じ日が${same}日あります（必ず別）`);
+      if (r.must && r.together) {
+        const alone = days.filter((_, i) => future[i] && Ds.some((_, k) => a.here[k][i] > 0 || b.here[k][i] > 0)
+          && !Ds.some((_, k) => a.here[k][i] > 0 && b.here[k][i] > 0)).length;
+        if (alone) broken.push(`${label}：片方だけ出勤の日が${alone}日あります（必ず一緒）`);
+      }
       return { label, together: r.together, same };
     });
-  return { short, skill, broken, pairs, people };
+  // 同じ組み合わせが複数の店舗の条件にあるときは1つにする
+  const seen = new Set();
+  return { short, skill, broken, people, pairs: pairs.filter((p) => !seen.has(p.label + p.together) && seen.add(p.label + p.together)) };
 }
