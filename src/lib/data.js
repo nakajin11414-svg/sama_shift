@@ -288,19 +288,29 @@ export const api = {
     check(await supabase.from("requests").update(keep ? { ...keep, status: "approved", desired: desiredFor(r, keep) } : { status: "rejected" }).eq("id", r.id));
   },
   // 自動作成の案を反映する（changes = autoshift.solve の changes）
-  //   approve / reject: 未定の希望 → 出勤・休み（案を作った後に誰かが決めた希望は変えない）
-  //   move: 未定の希望を別の店舗に移して出勤（両方の店舗に所属する人）
-  //   empWork / empOff: 社員の出勤予定 → 出勤（社員の枠）・休み（休み希望）。案を作った後に入った行は上書きしない
+  //   approve / reject: 出勤・休み（枠を一部にしたときは、元の希望を desired に残す）
+  //   move: 別の店舗に移して出勤（両方の店舗に所属する人）
+  //   empWork / empOff: 運営・社員の出勤予定 → 出勤・休み（休み希望）。案を作った後に入った行は上書きしない
+  //   どの行も、案を作ったときの状態のままのときだけ変える（その後に誰かが変えた行はそのまま）
   async applyAutoShift(changes, recruit = []) {
-    const ids = (kind) => changes.filter((c) => c.kind === kind).map((c) => c.r.id);
     const res = [];
-    for (const [list, status] of [[ids("reject"), "rejected"], [ids("approve"), "approved"]]) {
-      for (let i = 0; i < list.length; i += 200) {
-        res.push(await supabase.from("requests").update({ status }).in("id", list.slice(i, i + 200)).eq("status", "pending"));
+    const slotOf = (c) => (c.slot === c.r ? {} : {
+      type: c.slot.type, parts: c.slot.parts || [], start_time: c.slot.start_time ?? null, end_time: c.slot.end_time ?? null,
+      desired: desiredFor(c.r, c.slot),
+    });
+    // 状態だけ変えるもの（同じ変更をまとめて）
+    const simple = changes.filter((c) => (c.kind === "reject" || c.kind === "approve") && c.slot === c.r);
+    const groups = {};
+    for (const c of simple) (groups[`${c.kind === "reject" ? "rejected" : "approved"}|${c.r.status}`] ||= []).push(c.r.id);
+    for (const [key, ids] of Object.entries(groups)) {
+      const [status, from] = key.split("|");
+      for (let i = 0; i < ids.length; i += 200) {
+        res.push(await supabase.from("requests").update({ status }).in("id", ids.slice(i, i + 200)).eq("status", from));
       }
     }
-    for (const c of changes.filter((x) => x.kind === "move")) {
-      res.push(await supabase.from("requests").update({ store_id: c.store.id, status: "approved" }).eq("id", c.r.id).eq("status", "pending"));
+    // 枠や店舗も変えるもの（1件ずつ）
+    for (const c of changes.filter((x) => (x.kind === "approve" && x.slot !== x.r) || x.kind === "move")) {
+      res.push(await supabase.from("requests").update({ ...slotOf(c), store_id: c.store.id, status: "approved" }).eq("id", c.r.id).eq("status", c.r.status));
     }
     const rows = changes.filter((c) => c.kind === "empWork" || c.kind === "empOff").map((c) => ({
       staff_id: c.staff.id, store_id: c.store.id, date: c.day.k, desired: null,

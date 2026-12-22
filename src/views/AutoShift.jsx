@@ -45,7 +45,9 @@ export function AutoShiftPanel({ data, days, mk }) {
     // 足りない日のうち、まだ募集中でない日
     const recruit = recruitShort ? plan.report.short.filter(({ store, d }) => !data.allStores.find((D) => D.store.id === store.id)?.isRecruit(d.k)).map(({ store, d }) => ({ storeId: store.id, date: d.k })) : [];
     if (!n && !recruit.length) { setPlan(null); return; }
-    if (!confirm(`${where} の ${mk.replace("-", "年")}月に、この案（${n}件）を反映しますか？${recruit.length ? `\n足りない ${recruit.length} 日を募集中にします。` : ""}\n決定済みの出勤・休みは変わりません。反映した後も「元に戻す」で戻せます。`)) return;
+    const decided = plan.changes.filter((c) => c.r?.status === "approved").length;
+    const pub = Ds.filter((D) => D.published).map((D) => D.store.name);
+    if (!confirm(`${where} の ${mk.replace("-", "年")}月に、この案（${n}件）を反映しますか？${recruit.length ? `\n足りない ${recruit.length} 日を募集中にします。` : ""}${decided ? `\n決定済みの出勤を ${decided} 件変えます。${pub.length ? `（${pub.join("・")}は公開中です。スタッフの確定シフトも変わります）` : ""}` : ""}\n反映した後も「元に戻す」で戻せます。`)) return;
     setBusy(true);
     try { await api.applyAutoShift(plan.changes, recruit); setPlan(null); } finally { setBusy(false); }
   };
@@ -212,7 +214,9 @@ function PlanView({ plan, busy, onApply, onCancel, recruit, setRecruit }) {
   if (!changes.length && !report.short.length) return (
     <div className="flex-1 min-w-[min(20rem,100%)] text-sm opacity-70">決めるものがありません（今日以降に未定の希望も、運営・社員の出勤予定もありません）。</div>
   );
-  const cnt = (...kinds) => changes.filter((c) => kinds.includes(c.kind)).length;
+  const cnt = (f) => changes.filter(f).length;
+  const isWork = (c) => WORK_KINDS.includes(c.kind);
+  const wasOn = (c) => c.r?.status === "approved"; // 決定済みの出勤を変えるもの
   const mark = (store) => (multi ? store.name.slice(0, 1) : "");
   // 日ごとにまとめる
   const byDay = [];
@@ -223,13 +227,21 @@ function PlanView({ plan, busy, onApply, onCancel, recruit, setRecruit }) {
   }
   byDay.sort((a, b) => (a.d.k < b.d.k ? -1 : 1));
   const chip = (c, j) => {
-    const on = WORK_KINDS.includes(c.kind);
+    const on = isWork(c);
     const st = on ? slotStyle(c.slot) : c.kind === "empOff" ? OFF_WISH : STATUS.rejected;
     const label = on ? mark(c.store) + slotShort(c.slot) : "休";
+    const tips = [
+      c.kind === "move" && `${c.store.name}に回します`,
+      c.trim && c.r && `希望（${slotShort(c.r)}）の一部にします`,
+      wasOn(c) && `決定済みの出勤（${slotShort(c.r)}）を変えます`,
+    ].filter(Boolean);
     return (
       <span key={`${c.staff.id}:${j}`} className="inline-flex items-center gap-0.5 mr-2 whitespace-nowrap" style={{ opacity: on ? 1 : 0.6, textDecoration: on ? undefined : "line-through" }}
-        title={c.kind === "move" ? `${c.staff.name}さんの希望を${c.store.name}に回します` : undefined}>
-        {c.staff.name}<span className="px-1 rounded text-xs" style={{ background: st.bg, color: st.fg, outline: c.kind === "move" ? `1.5px solid ${NAVY}` : undefined }}>{c.kind === "move" && "→"}{label}</span>
+        title={tips.length ? `${c.staff.name}さん：${tips.join("。")}` : undefined}>
+        {wasOn(c) && <span className="text-xs px-0.5 rounded" style={{ background: "#F6EBD6", color: "#7A4A00" }}>決</span>}
+        {c.staff.name}
+        <span className="px-1 rounded text-xs" style={{ background: st.bg, color: st.fg, outline: c.kind === "move" ? `1.5px solid ${NAVY}` : undefined }}>{c.kind === "move" && "→"}{label}</span>
+        {c.trim && c.r && <span className="text-xs opacity-60">（希望{slotShort(c.r)}）</span>}
       </span>
     );
   };
@@ -238,8 +250,9 @@ function PlanView({ plan, busy, onApply, onCancel, recruit, setRecruit }) {
       <div className="flex flex-wrap items-center gap-2 mb-2">
         <span className="font-medium">案</span>
         <span className="text-xs opacity-70">
-          未定の希望 → 出勤 {cnt("approve", "move")}{cnt("move") > 0 && `（うち別の店舗に回す ${cnt("move")}）`}・休み {cnt("reject")}
-          {cnt("empWork", "empOff") > 0 && `　運営・社員の出勤予定 → 出勤 ${cnt("empWork")}・休み ${cnt("empOff")}`}
+          未定の希望 → 出勤 {cnt((c) => isWork(c) && c.r && !wasOn(c))}{cnt((c) => c.trim && c.r && !wasOn(c)) > 0 && `（うち枠を減らす ${cnt((c) => c.trim && c.r && !wasOn(c))}）`}{cnt((c) => c.kind === "move" && !wasOn(c)) > 0 && `（うち別の店舗 ${cnt((c) => c.kind === "move" && !wasOn(c))}）`}・休み {cnt((c) => c.kind === "reject" && !wasOn(c))}
+          {cnt(wasOn) > 0 && `　決定済みの出勤を変更 ${cnt(wasOn)}（うち休み ${cnt((c) => wasOn(c) && c.kind === "reject")}）`}
+          {cnt((c) => c.kind === "empWork" || c.kind === "empOff") > 0 && `　運営・社員の出勤予定 → 出勤 ${cnt((c) => c.kind === "empWork")}・休み ${cnt((c) => c.kind === "empOff")}`}
         </span>
         <span className="ml-auto flex gap-1">
           <Btn small tone="primary" disabled={busy} onClick={onApply}>反映する</Btn>
@@ -252,6 +265,13 @@ function PlanView({ plan, busy, onApply, onCancel, recruit, setRecruit }) {
           <b style={{ color: report.short.length ? RED : "#0F3A24" }}>人数が足りない日：{report.short.length}日</b>
           {report.short.length > 0 && <span className="ml-1">（{report.short.map(({ store, d, lack }) => `${multi ? store.name : ""}${fmt(d.k)} ${lack.map(([p, n]) => `${PARTS[p].short}-${n}`).join("")}`).join("、")}）</span>}
         </div>
+        {report.over.length > 0 && (
+          <div>
+            <b style={{ color: "#7A4A00" }}>人数が多い日：{report.over.length}日</b>
+            <span className="ml-1">（{report.over.map(({ store, d, extra }) => `${multi ? store.name : ""}${fmt(d.k)} ${extra.map(([p, n]) => `${PARTS[p].short}+${n}`).join("")}`).join("、")}）</span>
+            <span className="ml-1 opacity-70">条件（必ず一緒・出勤日数の下限など）や、時間指定・事務の出勤で減らせない分です</span>
+          </div>
+        )}
         {report.short.length > 0 && (
           <label className="flex items-center gap-1">
             <input type="checkbox" checked={recruit} onChange={(e) => setRecruit(e.target.checked)} />
@@ -268,7 +288,7 @@ function PlanView({ plan, busy, onApply, onCancel, recruit, setRecruit }) {
         </div>
       </div>
 
-      <div className="text-xs opacity-60 mb-1">変わるところ（取り消し線は休み{multi ? "。枠の前の1文字は店舗、「→」は希望と別の店舗に回す人" : ""}）</div>
+      <div className="text-xs opacity-60 mb-1">変わるところ（取り消し線は休み。「決」は決定済みの出勤を変えるもの、（希望○）は希望の枠の一部にしたもの{multi ? "。枠の前の1文字は店舗、「→」は別の店舗に回す人" : ""}）</div>
       <ul className="max-h-80 overflow-y-auto divide-y text-sm" style={{ borderColor: "#EEF1F3" }}>
         {byDay.map(({ d, items }) => (
           <li key={d.k} className="py-1 flex gap-2">
