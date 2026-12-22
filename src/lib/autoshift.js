@@ -465,7 +465,9 @@ function report(Ds, days, rules, P, C, rule, closed, future, minOffOf, worked, r
     const extra = PART_KEYS.map((p) => [p, C[k][i][p].n - (ru[p] || 0)]).filter(([, n]) => n > 0);
     if (extra.length) over.push({ store: D.store, d, extra });
     const sk = PART_KEYS.filter((p) => ((ru[p] || 0) > 0 || C[k][i][p].n > 0) && skillShortage(C[k][i][p], ru, p).any);
-    if (sk.length) skill.push({ store: D.store, d, parts: sk });
+    // delivery = デリバリーが足りない（募集の対象にする）
+    const delivery = ["lunch", "dinner"].some((p) => ((ru[p] || 0) > 0 || C[k][i][p].n > 0) && skillShortage(C[k][i][p], ru, p).delivery > 0);
+    if (sk.length) skill.push({ store: D.store, d, parts: sk, delivery });
   }));
   const byId = Object.fromEntries(P.map((x) => [x.s.id, x]));
   const broken = [];

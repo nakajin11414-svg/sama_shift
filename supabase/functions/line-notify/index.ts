@@ -4,6 +4,8 @@
 //   kind: "publish" { store_id, month }      … シフト公開をその店舗のスタッフに知らせる
 //   kind: "recruit" { store_id, month, lines? } … その月の募集中の日（今日以降）をその店舗のスタッフに知らせる
 //                                              lines = 「11/3(月) ディナーあと1人」のような行（なければ日付だけ）
+//   kind: "recruit_delivery" { store_id, lines } … デリバリーが足りない日をその店舗のデリバリーができる人に知らせる
+//                                              lines = 「12月3日(水)（ランチ）デリバリー1人」のような行
 //   kind: "deadline" { store_id, month }     … その月のシフト希望の締切をその店舗のスタッフに知らせる（入力のお願い）
 //   kind: "check" {}                         … 送らずに友だち追加の状況だけ確認する
 // ■ 管理者宛て（スタッフ本人が呼ぶ。管理者通知を受け取る設定の管理者に送る。呼んだ本人には送らない）
@@ -52,7 +54,7 @@ const slotText = (r: any) =>
   : ["prep", "lunch", "dinner"].filter((p) => (r.parts ?? []).includes(p)).map((p) => PART_LABEL[p]).join("＋").replace("ランチ＋ディナー", "通し") || "？";
 // 日本時間の今日 "YYYY-MM-DD"
 const todayJst = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
-const MANAGER_KINDS = ["announcement", "publish", "recruit", "deadline", "check"];
+const MANAGER_KINDS = ["announcement", "publish", "recruit", "recruit_delivery", "deadline", "check"];
 const STAFF_KINDS = ["change_request", "recruit_wish"];
 
 // 友だち追加しているか（プロフィールが取れれば追加済み、404 なら未追加・ブロック）
@@ -150,6 +152,16 @@ Deno.serve(async (req) => {
       text = `【募集】${sName} で人が足りない日があります。\n${lines.join("\n")}`;
       // 日程の下にお願いの一文（この後に続く URL を案内するので、URL があるときだけ）
       if (APP_URL) text += `\n\n以下のURLから入れますのでご協力お願いします！`;
+    } else if (kind === "recruit_delivery") {
+      // 募集のうちデリバリーが足りない分を、その店舗のデリバリーができる人に追加で送る
+      const lines: string[] = Array.isArray(body.lines) ? body.lines.slice(0, 62).map((l: unknown) => String(l).slice(0, 80)) : [];
+      if (!body.store_id || !lines.length) return json({ error: "store_id と lines が必要です" }, 400);
+      const sName = await storeNameOf(body.store_id);
+      if (!sName) return json({ error: "店舗が見つかりません" }, 404);
+      storeId = body.store_id;
+      text = `【デリバリーのお願い】${sName}\n` + (lines.length === 1
+        ? `${lines[0]}足りないので協力お願いいたします！`
+        : `${lines.join("\n")}\n足りないので協力お願いいたします！`);
     } else if (kind === "announcement") {
       if (!body.announcement_id) return json({ error: "announcement_id が必要です" }, 400);
       const { data: a, error } = await admin.from("announcements").select("id, title, body, store_id, attachments").eq("id", body.announcement_id).maybeSingle();
@@ -195,6 +207,8 @@ Deno.serve(async (req) => {
     } else {
       // 宛先: 在籍中で LINE 連携済みのスタッフ（店舗の指定があればその店舗の所属のみ）
       let q = admin.from("staff").select("id, name, profile_id").eq("active", true).not("profile_id", "is", null);
+      // デリバリーのお願いは、デリバリーができる人（研修中は除く）だけ
+      if (kind === "recruit_delivery") q = q.eq("can_delivery", true).neq("position", "trainee");
       if (storeId) {
         const { data: ms, error } = await admin.from("staff_stores").select("staff_id").eq("store_id", storeId);
         if (error) return json({ error: "所属の取得に失敗しました", detail: error.message }, 500);

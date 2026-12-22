@@ -42,8 +42,10 @@ export function AutoShiftPanel({ data, days, mk }) {
   const apply = async () => {
     const n = plan.changes.length;
     const where = all ? Ds.map((D) => D.store.name).join("・") : S.name;
-    // 足りない日のうち、まだ募集中でない日
-    const recruit = recruitShort ? plan.report.short.filter(({ store, d }) => !data.allStores.find((D) => D.store.id === store.id)?.isRecruit(d.k)).map(({ store, d }) => ({ storeId: store.id, date: d.k })) : [];
+    // 人数かデリバリーが足りない日のうち、まだ募集中でない日
+    const recruit = recruitShort ? [...new Map([...plan.report.short, ...plan.report.skill.filter((x) => x.delivery)]
+      .filter(({ store, d }) => !data.allStores.find((D) => D.store.id === store.id)?.isRecruit(d.k))
+      .map(({ store, d }) => [`${store.id}|${d.k}`, { storeId: store.id, date: d.k }])).values()] : [];
     if (!n && !recruit.length) { setPlan(null); return; }
     const decided = plan.changes.filter((c) => c.r?.status === "approved").length;
     const pub = Ds.filter((D) => D.published).map((D) => D.store.name);
@@ -272,10 +274,10 @@ function PlanView({ plan, busy, onApply, onCancel, recruit, setRecruit }) {
             <span className="ml-1 opacity-70">条件（必ず一緒・出勤日数の下限など）や、時間指定・事務の出勤で減らせない分です</span>
           </div>
         )}
-        {report.short.length > 0 && (
+        {(report.short.length > 0 || report.skill.some((x) => x.delivery)) && (
           <label className="flex items-center gap-1">
             <input type="checkbox" checked={recruit} onChange={(e) => setRecruit(e.target.checked)} />
-            反映するとき、足りない日を「募集中」にする（あとで「募集を告知」でLINEに送れます）
+            反映するとき、人数かデリバリーが足りない日を「募集中」にする（あとで「募集を告知」でLINEに送れます）
           </label>
         )}
         {report.skill.length > 0 && <div style={{ color: RED }}>配達・厨房・仕込みが足りない日：{report.skill.map(({ store, d }) => `${multi ? store.name : ""}${fmt(d.k)}`).join("、")}</div>}

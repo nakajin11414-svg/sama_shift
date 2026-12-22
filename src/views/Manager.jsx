@@ -897,18 +897,39 @@ function ApproveView({ data, days, mk }) {
   const [recruitTo, setRecruitTo] = useState("");
   const recruitSel = recruitTargets.filter((x) => !recruitTo || x.D.store.id === recruitTo);
   useEffect(() => { if (recruitTo && !recruitTargets.some((x) => x.D.store.id === recruitTo)) setRecruitTo(""); });
+  // 募集の文面: 全員宛て（人数が足りない枠だけ）と、デリバリーができる人宛て（デリバリーが足りない枠）
+  const recruitLines = (D, ds) => {
+    const all = [], delivery = [];
+    for (const d of ds) {
+      const short = D.shortOf(d);
+      const rule = D.ruleFor(d);
+      // ランチ・ディナーのデリバリーの不足（その枠に人がいない・基準もない枠は数えない）
+      const dl = ["lunch", "dinner"].map((p) => [p, (rule[p] || 0) > 0 || D.counts[d.k][p].n > 0 ? skillShortage(D.counts[d.k][p], rule, p).delivery : 0]);
+      const [, m, dd] = d.k.split("-").map(Number);
+      const day = `${m}月${dd}日(${WD[d.w]})`;
+      if (dl[0][1] > 0 && dl[0][1] === dl[1][1]) delivery.push(`${day}（通し）デリバリー${dl[0][1]}人`);
+      else for (const [p, n] of dl) if (n > 0) delivery.push(`${day}（${PARTS[p].label}）デリバリー${n}人`);
+      // 全員宛ては人数が足りない枠だけ。デリバリーだけが足りない日は載せない（何も足りない日は「募集中」）
+      if (short.length) all.push(`${fmt(d.k)} ${short.map(([p, n]) => `${PARTS[p].label}あと${n}人`).join("、")}`);
+      else if (!dl.some(([, n]) => n > 0)) all.push(`${fmt(d.k)} 募集中`);
+    }
+    return { all, delivery };
+  };
   const notifyRecruit = async () => {
     if (!recruitSel.length) return;
-    const list = recruitSel.map(({ D, ds }) => `${D.store.name}: ${ds.map((d) => fmt(d.k)).join("、")}`).join("\n");
-    const who = recruitSel.length === 1 ? `${recruitSel[0].D.store.name}のスタッフ` : "各店舗のスタッフ";
-    if (!confirm(`募集中の日を、${who}にLINEで知らせますか？\n\n${list}`)) return;
+    const plans = recruitSel.map(({ D, ds }) => ({ D, ...recruitLines(D, ds) }));
+    const list = plans.map(({ D, all, delivery }) => [
+      `【${D.store.name}】`,
+      all.length ? `スタッフ全員へ:\n${all.join("\n")}` : "スタッフ全員へ: なし",
+      delivery.length ? `デリバリーができる人へ追加で:\n${delivery.join("\n")}` : null,
+    ].filter(Boolean).join("\n")).join("\n\n");
+    if (!confirm(`募集をLINEで知らせますか？\n\n${list}`)) return;
     setNotifying(true);
     try {
       const msgs = [];
-      for (const { D, ds } of recruitSel) {
-        const lines = ds.map((d) => `${fmt(d.k)} ${D.shortOf(d).map(([p, n]) => `${PARTS[p].label}あと${n}人`).join("、") || "募集中"}`);
-        const res = await api.lineNotify({ kind: "recruit", store_id: D.store.id, month: mk, lines });
-        msgs.push(`【${D.store.name}】${notifyResult(res)}`);
+      for (const { D, all, delivery } of plans) {
+        if (all.length) msgs.push(`【${D.store.name}】${notifyResult(await api.lineNotify({ kind: "recruit", store_id: D.store.id, month: mk, lines: all }))}`);
+        if (delivery.length) msgs.push(`【${D.store.name} デリバリー】${notifyResult(await api.lineNotify({ kind: "recruit_delivery", store_id: D.store.id, lines: delivery }))}`);
       }
       alert(msgs.join("\n\n"));
     } catch { /* lineNotify が alert 済み */ } finally { setNotifying(false); }
