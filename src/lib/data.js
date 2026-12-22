@@ -449,3 +449,157 @@ export const api = {
   async upsertWorkLog(row) { check(await supabase.from("work_logs").upsert({ ...row, updated_at: new Date().toISOString() }, { onConflict: "request_id" })); },
   async deleteWorkLog(requestId) { check(await supabase.from("work_logs").delete().eq("request_id", requestId)); },
 };
+
+// ---------- 元に戻す・やり直す（シフト管理の操作） ----------
+// 操作の前後で、その日付の希望・出勤（requests）・日ごとの設定（day_settings）・個別の実働（work_logs）を控え、
+// 変わった行だけを「操作の前」または「操作の後」の内容に書き戻す
+// シフト管理（ManagerView）を開いている間だけ記録する。記録はこの画面を開いている間だけ（再読み込みで消える）
+const hist = { on: 0, depth: 0, busy: false, undo: [], redo: [], listeners: new Set() };
+const MAX_HISTORY = 30;
+const emitHistory = () => hist.listeners.forEach((f) => f());
+
+async function snapshot(dates) {
+  const [rq, ds] = await Promise.all([
+    supabase.from("requests").select("*").in("date", dates),
+    supabase.from("day_settings").select("*").in("date", dates),
+  ]);
+  if (rq.error || ds.error) throw rq.error || ds.error;
+  const ids = rq.data.map((r) => r.id);
+  const logs = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const wl = await supabase.from("work_logs").select("*").in("request_id", ids.slice(i, i + 200));
+    if (wl.error) throw wl.error;
+    logs.push(...wl.data);
+  }
+  return { requests: rq.data, days: ds.data, logs };
+}
+
+// 表ごとの行のキー
+const KEYS = { requests: (r) => r.id, days: (d) => `${d.store_id}|${d.date}`, logs: (l) => l.request_id };
+// 操作で変わった行: { requests: { before: Map, after: Map }, ... }（片方にしかない = 追加・削除）
+function diffSnap(before, after) {
+  const out = {};
+  let n = 0;
+  for (const t of Object.keys(KEYS)) {
+    const b = new Map(before[t].map((r) => [KEYS[t](r), r]));
+    const a = new Map(after[t].map((r) => [KEYS[t](r), r]));
+    const keys = [...new Set([...b.keys(), ...a.keys()])].filter((k) => JSON.stringify(b.get(k)) !== JSON.stringify(a.get(k)));
+    out[t] = { keys, before: b, after: a };
+    n += keys.length;
+  }
+  return n ? out : null;
+}
+
+// 変わった行を side（"before" / "after"）の内容に書き戻す
+async function restore(d, side) {
+  const other = side === "before" ? "after" : "before";
+  const res = [];
+  const run = async (q) => { const r = await q; if (r.error) throw r.error; res.push(r); };
+  // 1. 戻した先にない行を消す（実働 → 日ごとの設定 → 希望の順）
+  const gone = (t) => d[t].keys.filter((k) => !d[t][side].has(k));
+  const goneLogs = gone("logs");
+  if (goneLogs.length) await run(supabase.from("work_logs").delete().in("request_id", goneLogs));
+  for (const k of gone("days")) {
+    const [store_id, date] = k.split("|");
+    await run(supabase.from("day_settings").delete().eq("store_id", store_id).eq("date", date));
+  }
+  const goneReq = gone("requests");
+  if (goneReq.length) await run(supabase.from("requests").delete().in("id", goneReq));
+  // 2. 戻した先の行を書く。希望は「今もある行の変更」を先に、「消えていた行の追加」を後に
+  //    （店舗を移した出勤を戻すとき、同じ人・同じ日・同じ店舗の行が重ならないように）
+  const rows = (t) => d[t].keys.filter((k) => d[t][side].has(k)).map((k) => d[t][side].get(k));
+  const req = rows("requests");
+  const upd = req.filter((r) => d.requests[other].has(r.id)), ins = req.filter((r) => !d.requests[other].has(r.id));
+  for (const r of upd) await run(supabase.from("requests").update(r).eq("id", r.id));
+  if (ins.length) await run(supabase.from("requests").insert(ins));
+  const days = rows("days");
+  if (days.length) await run(supabase.from("day_settings").upsert(days, { onConflict: "store_id,date" }));
+  const logs = rows("logs");
+  if (logs.length) await run(supabase.from("work_logs").upsert(logs, { onConflict: "request_id" }));
+}
+
+// 操作を記録しながら実行する（dates = 操作で変わりうる日付）
+async function tracked(label, datesOf, fn) {
+  if (!hist.on || hist.depth || hist.busy) return fn();
+  hist.depth++;
+  try {
+    let dates = null, before = null;
+    try {
+      dates = [...new Set(await datesOf())].filter(Boolean);
+      if (dates.length) before = await snapshot(dates);
+    } catch { before = null; } // 控えが取れなくても操作は行う（記録はしない）
+    const ret = await fn();
+    if (before) {
+      try {
+        const d = diffSnap(before, await snapshot(dates));
+        if (d) {
+          hist.undo.push({ label, d });
+          if (hist.undo.length > MAX_HISTORY) hist.undo.shift();
+          hist.redo = [];
+          emitHistory();
+        }
+      } catch { /* 記録できなくても操作は終わっている */ }
+    }
+    return ret;
+  } finally { hist.depth--; }
+}
+
+const dateOfId = async (id) => [(await supabase.from("requests").select("date").eq("id", id).maybeSingle()).data?.date];
+const TRACKED = {
+  upsertRequests: ["希望・出勤の入力", (a) => a[2]],
+  deleteRequests: ["希望の削除", (a) => a[2]],
+  setStatus: [(a) => (a[1] === "approved" ? "出勤にする" : a[1] === "rejected" ? "休みにする" : "未定にする"), (a) => dateOfId(a[0])],
+  approveAs: ["枠を変えて出勤", (a) => [a[0].date]],
+  moveRequest: ["他店から移す", (a) => [a[0].date]],
+  splitShift: ["シフト変更", (a) => [a[0].date]],
+  resetRequest: ["戻す", (a) => [a[0].date]],
+  applyAutoShift: ["自動作成の反映", (a) => a[1].map((c) => c.day.k)],
+  setDayType: ["区分の変更", (a) => [a[1]]],
+  setClosed: ["定休日の変更", (a) => [a[1]]],
+  setRecruit: ["募集の切り替え", (a) => [a[1]]],
+};
+for (const [name, [label, datesOf]] of Object.entries(TRACKED)) {
+  const orig = api[name];
+  api[name] = (...a) => tracked(typeof label === "function" ? label(a) : label, () => datesOf(a), () => orig(...a));
+}
+
+async function step(from, to, side) {
+  if (hist.busy || !from.length) return;
+  const e = from[from.length - 1];
+  hist.busy = true; emitHistory();
+  try {
+    await restore(e.d, side);
+    from.pop(); to.push(e);
+  } catch (err) {
+    alert(`${side === "before" ? "元に戻せませんでした" : "やり直せませんでした"}: ${err.message || err}`);
+  } finally {
+    hist.busy = false; emitHistory();
+    window.dispatchEvent(new Event("shift-refresh"));
+  }
+}
+
+export const history = {
+  // 記録を始める（戻り値の関数で止める）
+  enable() { hist.on++; return () => { hist.on--; }; },
+  subscribe(f) { hist.listeners.add(f); return () => hist.listeners.delete(f); },
+  state() {
+    return {
+      busy: hist.busy,
+      undoLabel: hist.undo.at(-1)?.label ?? null,
+      redoLabel: hist.redo.at(-1)?.label ?? null,
+    };
+  },
+  undo: () => step(hist.undo, hist.redo, "before"),
+  redo: () => step(hist.redo, hist.undo, "after"),
+};
+
+// React から使う: 元に戻す・やり直すの状態（シフト管理を開いている間は記録する）
+export function useHistory() {
+  const [s, setS] = useState(history.state);
+  useEffect(() => {
+    const off = history.enable();
+    const unsub = history.subscribe(() => setS(history.state()));
+    return () => { off(); unsub(); };
+  }, []);
+  return s;
+}

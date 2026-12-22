@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, notifyResult, usePayPeriodData } from "../lib/data.js";
+import { api, notifyResult, usePayPeriodData, history, useHistory } from "../lib/data.js";
 import { WD, PARTS, PART_KEYS, STATUS, CHANGE_STATUS, OFFICE, OFFICE_SPANS, officeSpan, officeParts, officeWorkParts, OFF_WISH, canOffice, isPartTime, TYPE, SKILLS, POSITIONS, skillShort, NAVY, LINE, RED, CLOSED_BG, fmt, pad, holidayName, skillShortage, DEFAULT_RULE, DEFAULT_WINDOWS, slotText, slotShort, slotStyle, covers, shortHasStore, customFrom, customParts, FROM_MARK, dayColor, defaultDayHours, autoWork, BREAK_END, workHours, fmtHours, hhmm, hourLabel, payPeriodOfMonth, shiftPayPeriod, periodDays } from "../lib/util.js";
 import { Btn, Card, Tag, Gauge, DualScroll } from "../ui.jsx";
 import { PrintButton } from "./Print.jsx";
@@ -9,6 +9,20 @@ export default function ManagerView(props) {
   const [tab, setTab] = useState("approve");
   const pending = props.data.profiles.filter((p) => p.role === "pending").length;
   const changes = props.data.changes.filter((c) => c.status === "pending").length;
+  const hs = useHistory();
+  // Ctrl+Z で元に戻す、Ctrl+Y（Ctrl+Shift+Z）でやり直す。入力欄の中では文字の取り消しを優先する
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const t = e.target;
+      if (t && (["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) || t.isContentEditable)) return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); history.undo(); }
+      else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); history.redo(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const tabs = [["approve", "シフト管理"], ["swap", "シフト変更"], ["changes", `変更依頼${changes ? `（${changes}）` : ""}`], ["worklog", "実働時間"], ["roster", `スタッフ名簿${pending ? `（登録待ち ${pending}）` : ""}`], ["stores", "店舗設定"]];
   return (
     // シフト管理は月の表を31日分並べるので、PCでは画面の横幅いっぱいに使う
@@ -18,6 +32,12 @@ export default function ManagerView(props) {
           <button key={k} onClick={() => setTab(k)} className="px-3 py-1.5 rounded"
             style={tab === k ? { background: NAVY, color: "#fff" } : { background: "#fff", border: `1px solid ${LINE}` }}>{l}</button>
         ))}
+        <span className="ml-auto flex gap-1">
+          <button onClick={history.undo} disabled={!hs.undoLabel || hs.busy} title={hs.undoLabel ? `元に戻す：${hs.undoLabel}（Ctrl+Z）` : "元に戻す操作はありません"}
+            className="px-3 py-1.5 rounded disabled:opacity-40" style={{ background: "#fff", border: `1px solid ${LINE}` }}>↶ 元に戻す</button>
+          <button onClick={history.redo} disabled={!hs.redoLabel || hs.busy} title={hs.redoLabel ? `やり直す：${hs.redoLabel}（Ctrl+Y）` : "やり直す操作はありません"}
+            className="px-3 py-1.5 rounded disabled:opacity-40" style={{ background: "#fff", border: `1px solid ${LINE}` }}>↷ やり直す</button>
+        </span>
       </div>
       {!props.data.store && tab !== "stores" ? <div className="text-sm">まず「店舗・基準人数」で店舗を登録してください。</div>
         : tab === "approve" ? <ApproveView {...props} />
