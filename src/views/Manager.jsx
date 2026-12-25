@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, notifyResult, usePayPeriodData, history, useHistory } from "../lib/data.js";
+import { api, notifyResult, confirmLine, quotaText, usePayPeriodData, history, useHistory } from "../lib/data.js";
 import { WD, PARTS, PART_KEYS, STATUS, CHANGE_STATUS, OFFICE, OFFICE_SPANS, officeSpan, officeParts, officeWorkParts, OFF_WISH, canOffice, isPartTime, TYPE, SKILLS, POSITIONS, skillShort, NAVY, LINE, RED, CLOSED_BG, fmt, pad, holidayName, skillShortage, DEFAULT_RULE, DEFAULT_WINDOWS, slotText, slotShort, slotStyle, covers, shortHasStore, customFrom, customParts, FROM_MARK, dayColor, defaultDayHours, autoWork, BREAK_END, workHours, fmtHours, hhmm, hourLabel, payPeriodOfMonth, shiftPayPeriod, periodDays } from "../lib/util.js";
 import { Btn, Card, Tag, Gauge, DualScroll } from "../ui.jsx";
 import { PrintButton } from "./Print.jsx";
@@ -869,23 +869,24 @@ function ApproveView({ data, days, mk }) {
   const openDay = (k) => { setSel(k); setView("day"); };
   // 公開とLINEでの通知
   const [notifying, setNotifying] = useState(false);
-  const notifyPublish = async () => {
+  // 送る前に通数と今月の残りを添えて確認し、OKなら送る（確認中もボタンは「送信中…」）
+  const sendLine = async (message, body) => {
     setNotifying(true);
-    try { alert(notifyResult(await api.lineNotify({ kind: "publish", store_id: data.store.id, month: mk }))); }
-    catch { /* lineNotify が alert 済み */ } finally { setNotifying(false); }
+    try {
+      if (await confirmLine(message, [body])) alert(notifyResult(await api.lineNotify(body)));
+    } catch { /* lineNotify が alert 済み */ } finally { setNotifying(false); }
   };
+  const notifyPublish = (message) => sendLine(message, { kind: "publish", store_id: data.store.id, month: mk });
   const togglePublish = async () => {
     const on = !data.published;
     await api.setPublished(data.store.id, mk, on);
-    if (on && confirm("公開しました。スタッフにLINEで知らせますか？")) await notifyPublish();
+    if (on) await notifyPublish("公開しました。スタッフにLINEで知らせますか？");
   };
   // 締切をLINEで知らせる（シフト希望の入力のお願い）
-  const notifyDeadline = async () => {
+  const notifyDeadline = () => {
     const [y, m] = mk.split("-").map(Number);
-    if (!confirm(`${data.store.name} のスタッフに、LINEで次のように送りますか？\n\n【シフト希望のお願い】${data.store.name}\n${fmt(data.deadline)}までに${y}年${m}月分のシフト希望の入力を以下のURLからお願いします。`)) return;
-    setNotifying(true);
-    try { alert(notifyResult(await api.lineNotify({ kind: "deadline", store_id: data.store.id, month: mk }))); }
-    catch { /* lineNotify が alert 済み */ } finally { setNotifying(false); }
+    return sendLine(`${data.store.name} のスタッフに、LINEで次のように送りますか？\n\n【シフト希望のお願い】${data.store.name}\n${fmt(data.deadline)}までに${y}年${m}月分のシフト希望の入力を以下のURLからお願いします。`,
+      { kind: "deadline", store_id: data.store.id, month: mk });
   };
   // LINEで知らせる: 今日以降の募集中の日がある店舗ごとに、その店舗のスタッフへ送る
   const t0 = new Date();
@@ -923,16 +924,22 @@ function ApproveView({ data, days, mk }) {
       all.length ? `スタッフ全員へ:\n${all.join("\n")}` : "スタッフ全員へ: なし",
       delivery.length ? `デリバリーができる人へ追加で:\n${delivery.join("\n")}` : null,
     ].filter(Boolean).join("\n")).join("\n\n");
-    if (!confirm(`募集をLINEで知らせますか？\n\n${list}`)) return;
+    // 送る本文（店舗ごとに全員宛てとデリバリー宛て）
+    const sends = plans.flatMap(({ D, all, delivery }) => [
+      all.length && { label: D.store.name, body: { kind: "recruit", store_id: D.store.id, month: mk, lines: all } },
+      delivery.length && { label: `${D.store.name} デリバリー`, body: { kind: "recruit_delivery", store_id: D.store.id, lines: delivery } },
+    ].filter(Boolean));
+    if (!sends.length) return;
     setNotifying(true);
+    const msgs = [];
     try {
-      const msgs = [];
-      for (const { D, all, delivery } of plans) {
-        if (all.length) msgs.push(`【${D.store.name}】${notifyResult(await api.lineNotify({ kind: "recruit", store_id: D.store.id, month: mk, lines: all }))}`);
-        if (delivery.length) msgs.push(`【${D.store.name} デリバリー】${notifyResult(await api.lineNotify({ kind: "recruit_delivery", store_id: D.store.id, lines: delivery }))}`);
-      }
+      if (!(await confirmLine(`募集をLINEで知らせますか？\n\n${list}`, sends.map((x) => x.body)))) return;
+      for (const { label, body } of sends) msgs.push(`【${label}】${notifyResult(await api.lineNotify(body))}`);
       alert(msgs.join("\n\n"));
-    } catch { /* lineNotify が alert 済み */ } finally { setNotifying(false); }
+    } catch {
+      // lineNotify が alert 済み。途中まで送れた分があれば知らせる
+      if (msgs.length) alert(`途中で止まりました。送れた分:\n\n${msgs.join("\n\n")}`);
+    } finally { setNotifying(false); }
   };
   useEffect(() => { if (!days.find((d) => d.k === sel)) setSel(days[0].k); }, [days, sel]);
   const S = data.store;
@@ -962,7 +969,7 @@ function ApproveView({ data, days, mk }) {
         </label>
         {data.deadline && !data.deadlinePassed && <Btn disabled={notifying} onClick={notifyDeadline}>{notifying ? "送信中…" : "LINEで締切を知らせる"}</Btn>}
         <span className="ml-auto" />
-        {data.published && <Btn disabled={notifying} onClick={() => confirm(`${S.name} のスタッフに、${mk.replace("-", "年")}月分のシフト公開をLINEで知らせますか？`) && notifyPublish()}>{notifying ? "送信中…" : "LINEで公開を知らせる"}</Btn>}
+        {data.published && <Btn disabled={notifying} onClick={() => notifyPublish(`${S.name} のスタッフに、${mk.replace("-", "年")}月分のシフト公開をLINEで知らせますか？`)}>{notifying ? "送信中…" : "LINEで公開を知らせる"}</Btn>}
         <Btn tone={data.published ? "ghost" : "primary"} onClick={togglePublish}>
           {data.published ? "公開を取り下げる" : `${mk.replace("-", "年")}月分を公開する`}
         </Btn>
@@ -1622,6 +1629,7 @@ function DayWorkEditor({ data, day, rows, onClose }) {
 function LineNotifyCard({ data }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [quota, setQuota] = useState(null); // 今月の送信数（友だち状況を更新したときに取る）
   const id = data.lineBotId;
   const link = id ? `https://line.me/R/ti/p/@${id}` : "";
   // 在籍中で LINE 連携済みのスタッフの友だち状況
@@ -1639,7 +1647,9 @@ function LineNotifyCard({ data }) {
     setBusy(true);
     try {
       const res = await api.lineNotify({ kind: "check" });
+      setQuota(res.quota || null);
       alert(`${res.checked} 人を確認しました。友だち追加済み ${res.friends} 人。` +
+        (res.quota ? `\nLINEの送信数: ${quotaText(res.quota)}` : "") +
         (res.not_friend?.length ? `\n\nまだ友だち追加していない人:\n${res.not_friend.join("、")}` : ""));
     } catch { /* lineNotify が alert 済み */ } finally { setBusy(false); }
   };
@@ -1671,6 +1681,7 @@ function LineNotifyCard({ data }) {
           {checked.length ? <>友だち追加済み <b>{friends}</b> / {linked.length} 人（LINE連携済みの人のうち）</> : <span className="opacity-60">まだ確認していません</span>}
           {lastChecked && <span className="opacity-60 ml-1">最終確認 {new Date(lastChecked).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>}
         </span>
+        {quota && <span className="text-xs tabular-nums" style={quota.remaining === 0 ? { color: RED } : undefined}>LINEの送信数: {quotaText(quota)}</span>}
       </div>
       <div className="text-xs opacity-60 mt-2">リンクをLINEグループに送って、スタッフに友だち追加してもらってください。名簿の「通知○／✕」は最後に確認したときの状態です。</div>
       {/* 管理者宛ての通知（変更依頼・募集への希望）を受け取る管理者 */}

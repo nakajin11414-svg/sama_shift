@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { WD, PARTS, PART_KEYS, LINE, RED, CLOSED_BG, OFFICE, CUSTOM, OFF_WISH, slotShort, slotStyle, shortHasStore, dayColor } from "../lib/util.js";
+import { WD, PARTS, PART_KEYS, LINE, RED, CLOSED_BG, OFFICE, CUSTOM, OFF_WISH, slotShort, slotStyle, shortHasStore, dayColor, covers } from "../lib/util.js";
 import { Btn } from "../ui.jsx";
 
 // 月全体のシフトを店舗ごとに印刷する（A4横・1店舗1ページ）
 //   kind: "wish"（シフト希望。管理者用）／ "published"（確定シフト）
 //   stores: 印刷できる店舗のデータ（data.allStores の要素）
+//   シフト希望は「調整後」（出勤・休みを決めた今の状態）か「希望のみ」（スタッフが出した元の希望）を選べる
 export function PrintButton({ stores, days, mk, kind, small }) {
   const [sel, setSel] = useState(""); // "" = すべての店舗
+  const [mode, setMode] = useState("adjusted"); // シフト希望の印刷内容: "adjusted" = 調整後 / "original" = 希望のみ
   const [job, setJob] = useState(null); // 印刷中の店舗リスト
   useEffect(() => { if (sel && !stores.some((D) => D.store.id === sel)) setSel(""); });
   // Safari などはクリック処理の外（setTimeout 等）から window.print() を呼ぶと
@@ -20,9 +22,15 @@ export function PrintButton({ stores, days, mk, kind, small }) {
     window.print();
   };
   if (!stores.length) return null;
-  const label = kind === "wish" ? "印刷" : "印刷";
   return (
     <div className="flex items-center gap-1">
+      {kind === "wish" && (
+        <select value={mode} onChange={(e) => setMode(e.target.value)} title="印刷する内容"
+          className="border rounded px-1 py-1.5 text-xs bg-white" style={{ borderColor: LINE }}>
+          <option value="adjusted">調整後</option>
+          <option value="original">希望のみ</option>
+        </select>
+      )}
       {stores.length > 1 && (
         <select value={sel} onChange={(e) => setSel(e.target.value)} title="印刷する店舗"
           className="border rounded px-1 py-1.5 text-xs bg-white" style={{ borderColor: LINE }}>
@@ -30,10 +38,10 @@ export function PrintButton({ stores, days, mk, kind, small }) {
           {stores.map((D) => <option key={D.store.id} value={D.store.id}>{D.store.name}</option>)}
         </select>
       )}
-      <Btn small={small} onClick={doPrint}>{label}</Btn>
+      <Btn small={small} onClick={doPrint}>印刷</Btn>
       {job && createPortal(
         <div className="print-area">
-          {job.map((D) => <PrintSheet key={D.store.id} D={D} days={days} mk={mk} kind={kind} />)}
+          {job.map((D) => <PrintSheet key={D.store.id} D={D} days={days} mk={mk} kind={kind} original={kind === "wish" && mode === "original"} />)}
         </div>,
         document.body,
       )}
@@ -46,31 +54,40 @@ const cell = { border: "1px solid #999", padding: "1px 0", textAlign: "center", 
 const Chip = ({ s, children }) => <span style={{ background: s.bg, color: s.fg, padding: "0 3px", borderRadius: 2 }}>{children}</span>;
 const THROUGH = slotStyle({ type: "parts", parts: ["lunch", "dinner"] });
 
-function PrintSheet({ D, days, mk, kind }) {
+// スタッフが出した元の希望（管理者が枠を変えていたら desired に残っている元の枠。出勤・休みの決定は見ない）
+const wishOf = (r) => r && { ...r, ...(r.desired || {}), status: "pending" };
+
+// original: シフト希望を「希望のみ」で印刷する（調整前の元の希望と、希望の人数）
+function PrintSheet({ D, days, mk, kind, original }) {
   const wish = kind === "wish";
   const [y, m] = mk.split("-").map(Number);
   const rowOf = (s, k) => {
     const r = D.requests[s.id]?.[k];
-    if (r) return wish || r.status === "approved" ? r : null;
-    return wish ? D.sharedOf(s.id, k) || null : null;
+    if (r) return original ? wishOf(r) : wish || r.status === "approved" ? r : null;
+    return wish ? (original ? wishOf(D.sharedOf(s.id, k)) : D.sharedOf(s.id, k)) || null : null;
   };
+  // 希望のみ: 枠ごとの希望の人数（この店舗の希望だけ。休み希望・研修中は数えない。画面の出勤人数と同じ数え方）
+  const wishCount = (k, p) => D.staffInStore.filter((s) => {
+    const w = wishOf(D.requests[s.id]?.[k]);
+    return s.position !== "trainee" && w && w.type !== "off" && covers(w, p, D.windows);
+  }).length;
   const staff = D.staffInStore.filter((s) => days.some((d) => rowOf(s, d.k)));
   const text = (s, d) => {
     const r = rowOf(s, d.k);
     if (!r) return "";
     const own = r.store_id === D.store.id;
     const base = (own || shortHasStore(r) ? "" : `(${D.storeName(r.store_id).slice(0, 1)})`) + slotShort(r);
-    if (!wish || r.type === "off") return base;
+    if (!wish || original || r.type === "off") return base;
     return base + (r.status === "rejected" ? "×" : "");
   };
   const now = new Date();
   return (
     <section className="print-page">
       <div style={{ display: "flex", alignItems: "baseline", gap: 12, marginBottom: 4 }}>
-        <b style={{ fontSize: 14 }}>{D.store.name}　{y}年{m}月　{wish ? "シフト希望" : "確定シフト"}</b>
+        <b style={{ fontSize: 14 }}>{D.store.name}　{y}年{m}月　{wish ? (original ? "シフト希望（希望のみ）" : "シフト希望") : "確定シフト"}</b>
         {!wish && !D.published && <span style={{ fontSize: 10 }}>（未公開）</span>}
         <span style={{ marginLeft: "auto", fontSize: 9 }}>
-          {wish && "× 休み　(他) = 他店の希望　"}
+          {wish && (original ? "(他) = 他店の希望　" : "× 休み　(他) = 他店の希望　")}
           <Chip s={PARTS.prep}>仕</Chip>=仕込み <Chip s={PARTS.lunch}>ラ</Chip>=ランチ <Chip s={PARTS.dinner}>デ</Chip>=ディナー <Chip s={THROUGH}>通</Chip>=通し <Chip s={OFFICE}>事通・事ラ・事デ</Chip>=事務（通し・ランチ・ディナー） 事ラ+デ=ランチ事務＋ディナー出勤 <Chip s={CUSTOM}>時間</Chip>=時間指定 <Chip s={OFF_WISH}>休</Chip>=休み希望　印刷 {now.getMonth() + 1}/{now.getDate()}
         </span>
       </div>
@@ -97,7 +114,7 @@ function PrintSheet({ D, days, mk, kind }) {
               {days.map((d) => {
                 const r = rowOf(s, d.k);
                 // 色: この店舗の希望・出勤は画面と同じ枠の色。他店の分と「休み」にした希望は色なし（灰色の字）
-                const other = r && r.store_id !== D.store.id, rejected = wish && r?.status === "rejected";
+                const other = r && r.store_id !== D.store.id, rejected = wish && !original && r?.status === "rejected";
                 const st = r && !other && !rejected ? slotStyle(r) : null;
                 return (
                   <td key={d.k} style={{ ...cell, background: st ? st.bg : D.isClosed(d) ? CLOSED_BG : undefined, color: st ? st.fg : r ? "#777" : undefined, textDecoration: rejected ? "line-through" : undefined }}>
@@ -109,10 +126,10 @@ function PrintSheet({ D, days, mk, kind }) {
           ))}
           {PART_KEYS.map((p) => (
             <tr key={p}>
-              <td style={{ ...cell, textAlign: "left", paddingLeft: 3, background: PARTS[p].bg, color: PARTS[p].fg }}>{PARTS[p].label}（出勤/基準）</td>
+              <td style={{ ...cell, textAlign: "left", paddingLeft: 3, background: PARTS[p].bg, color: PARTS[p].fg }}>{PARTS[p].label}（{original ? "希望" : "出勤"}/基準）</td>
               {days.map((d) => {
                 if (D.isClosed(d)) return <td key={d.k} style={{ ...cell, background: CLOSED_BG }}>定休</td>;
-                const n = D.counts[d.k][p].n, need = D.ruleFor(d)[p];
+                const n = original ? wishCount(d.k, p) : D.counts[d.k][p].n, need = D.ruleFor(d)[p];
                 return <td key={d.k} style={{ ...cell, background: "#f4f4f4", fontWeight: n < need ? "bold" : undefined, color: n < need ? RED : undefined }}>{need || n ? `${n}/${need}` : ""}</td>;
               })}
             </tr>

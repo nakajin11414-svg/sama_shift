@@ -119,5 +119,6 @@ select cron.schedule(
 | 読み込みエラー | SQL（0001〜0023）が最後まで実行されているか |
 | LINE通知で「LINE_MESSAGING_TOKEN が設定されていません」 | `line-notify` の Secrets |
 | 締切当日のリマインドが届かない | 0022 のSQLと予約のSQLを実行したか、`line-remind` の Verify JWT がオフか、Secrets の `CRON_SECRET` と予約のSQLの合言葉が同じか |
+| LINE通知で「今月のLINE送信数が足りない／上限に達した」 | 無料プランの月の送信数を使い切った。翌月1日に戻る。急ぐなら Official Account Manager → 利用と請求 でプランを変更 |
 | LINE通知で全員「通知✕」になる | 公式アカウントがLINEログインのチャネルと同じプロバイダーか、友だち追加されているか |
 | 他の人の操作が自動反映されない | Database → Publications → supabase_realtime で各テーブルをオン |

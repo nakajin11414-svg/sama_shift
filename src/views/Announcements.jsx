@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, notifyResult } from "../lib/data.js";
+import { api, notifyResult, confirmLine } from "../lib/data.js";
 import { NAVY, LINE, RED } from "../lib/util.js";
 import { Btn, Card } from "../ui.jsx";
 
@@ -99,9 +99,12 @@ export default function AnnouncementsView({ data, profile, isManager }) {
       return;
     }
     const created = await api.postAnnouncement({ ...row, created_by: profile.id });
-    const send = form.notify && confirm(`${toWhom(row.store_id)}にLINEで送ります。よろしいですか？\n（キャンセルしても投稿はされます）`);
     setForm(null);
-    if (send && created) await notify(created.id);
+    if (!form.notify || !created) return;
+    setSending(created.id);
+    const send = await confirmLine(`${toWhom(row.store_id)}にLINEで送ります。よろしいですか？\n（キャンセルしても投稿はされます）`,
+      [{ kind: "announcement", announcement_id: created.id }]);
+    if (send) await notify(created.id); else setSending(null);
   };
   const open = (a) => setForm(a
     ? { id: a.id, title: a.title, body: a.body, store_id: a.store_id || "", pinned: a.pinned, attachments: a.attachments || [], added: [], removed: [] }
@@ -155,7 +158,11 @@ export default function AnnouncementsView({ data, profile, isManager }) {
                   <div className="flex flex-wrap items-center gap-2 justify-end mt-2">
                     {a.notified_at && <span className="text-xs opacity-60 mr-auto">LINE送信済み（{new Date(a.notified_at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）</span>}
                     <Btn small disabled={sending === a.id}
-                      onClick={() => confirm(`このお知らせを${a.notified_at ? "もう一度" : ""}${toWhom(a.store_id)}にLINEで送りますか？`) && notify(a.id)}>
+                      onClick={async () => {
+                        setSending(a.id);
+                        const ok = await confirmLine(`このお知らせを${a.notified_at ? "もう一度" : ""}${toWhom(a.store_id)}にLINEで送りますか？`, [{ kind: "announcement", announcement_id: a.id }]);
+                        if (ok) await notify(a.id); else setSending(null);
+                      }}>
                       {sending === a.id ? "送信中…" : a.notified_at ? "LINEで再送" : "LINEで送る"}
                     </Btn>
                     <Btn small onClick={() => open(a)}>編集</Btn>

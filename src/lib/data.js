@@ -241,6 +241,25 @@ export const notifyResult = (res) =>
   `LINEで ${res?.sent ?? 0} 人に送信しました。` +
   (res?.not_friend?.length ? `\n\n公式アカウントを友だち追加していないため送れなかった人:\n${res.not_friend.join("、")}` : "");
 
+// 今月の送信数の文（quota = line-notify の { limit, used, remaining }。limit が null なら上限なし）
+export const quotaText = (q) =>
+  !q ? "" : q.limit == null ? `今月 ${q.used} 通送信（上限なし）` : `今月の残り ${q.remaining} 通（${q.used} / ${q.limit} 通）`;
+
+// LINEで送る前の確認: 使う通数と今月の残りを添えて confirm する。残りが足りなければ送らずに false
+// bodies = これから送る line-notify の本文（募集とデリバリーのように複数回送るときは全部）
+export async function confirmLine(message, bodies) {
+  const est = await api.lineEstimate(bodies);
+  if (!est) return confirm(`${message}\n\n（今月の残り通数を確認できませんでした）`);
+  const { need, quota } = est;
+  if (quota?.remaining != null && need > quota.remaining) {
+    alert(`今月のLINE送信数が足りないため送れません。\nこの送信で ${need} 通必要ですが、${quotaText(quota)}です。\n\n来月1日に戻ります。急ぐときは LINE Official Account Manager でプランを変更してください。`);
+    return false;
+  }
+  const use = need === 0 ? "友だち追加している人がいないため、送り先は0人です"
+    : `この送信で ${need} 通使います（${quotaText(quota)}${quota?.remaining != null ? ` → 送信後 ${quota.remaining - need} 通` : ""}）`;
+  return confirm(`${message}\n\n${use}`);
+}
+
 export const api = {
   // 希望
   async upsertRequests(staffId, storeId, dates, type, parts, start, end, status) {
@@ -419,6 +438,14 @@ export const api = {
     if (error?.context?.json) { try { const j = await error.context.json(); msg = j.error || msg; detail = j.detail || detail; } catch { /* 本文なし */ } }
     check({ error: msg ? { message: detail ? `${msg}\n${detail}` : msg } : null });
     return data;
+  },
+  // 送らずに使う通数と今月の残りを調べる（失敗したら null。エラーは表示しない）
+  async lineEstimate(bodies) {
+    try {
+      const res = await Promise.all(bodies.map((b) => supabase.functions.invoke("line-notify", { body: { kind: "estimate", of: b } })));
+      if (res.some((r) => r.error || r.data?.error || typeof r.data?.would_send !== "number")) return null;
+      return { need: res.reduce((a, r) => a + r.data.would_send, 0), quota: res[0].data.quota };
+    } catch { return null; }
   },
   // お知らせ（作成した行を返す）
   async postAnnouncement(row) {

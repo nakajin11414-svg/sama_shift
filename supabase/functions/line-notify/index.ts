@@ -7,11 +7,14 @@
 //   kind: "recruit_delivery" { store_id, lines } … デリバリーが足りない日をその店舗のデリバリーができる人に知らせる
 //                                              lines = 「12月3日(水)（ランチ）デリバリー1人」のような行
 //   kind: "deadline" { store_id, month }     … その月のシフト希望の締切をその店舗のスタッフに知らせる（入力のお願い）
-//   kind: "check" {}                         … 送らずに友だち追加の状況だけ確認する
+//   kind: "check" {}                         … 送らずに友だち追加の状況と今月の残り通数だけ確認する
+//   kind: "estimate" { of: {上のどれかの本文} } … 送らずに、使う通数（友だち追加済みの宛先の数）と今月の残り通数を返す
+//                                              ※ dry_run フラグにしないのは、古い関数が無視して本当に送ってしまうのを防ぐため
 // ■ 管理者宛て（スタッフ本人が呼ぶ。管理者通知を受け取る設定の管理者に送る。呼んだ本人には送らない）
 //   kind: "change_request" { ids }           … 送った変更依頼（本人のもの・確認待ちのみ）を知らせる
 //   kind: "recruit_wish" { store_id, dates } … 募集中の日に入れた希望（本人のもの）を知らせる
 // 友だち追加していない人には送れないので、プロフィール取得（404 = 未追加）で確認してから送る
+// 送る前に今月の残り通数を確認し、足りなければ送らない（一部の人にだけ届くのを防ぐ）
 // Secrets: LINE_MESSAGING_TOKEN（必須・チャネルアクセストークン）、APP_URL（任意・本文の最後に付ける）
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -54,7 +57,8 @@ const slotText = (r: any) =>
   : ["prep", "lunch", "dinner"].filter((p) => (r.parts ?? []).includes(p)).map((p) => PART_LABEL[p]).join("＋").replace("ランチ＋ディナー", "通し") || "？";
 // 日本時間の今日 "YYYY-MM-DD"
 const todayJst = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
-const MANAGER_KINDS = ["announcement", "publish", "recruit", "recruit_delivery", "deadline", "check"];
+const SEND_KINDS = ["announcement", "publish", "recruit", "recruit_delivery", "deadline"];
+const MANAGER_KINDS = [...SEND_KINDS, "check", "estimate"];
 const STAFF_KINDS = ["change_request", "recruit_wish"];
 
 // 友だち追加しているか（プロフィールが取れれば追加済み、404 なら未追加・ブロック）
@@ -67,6 +71,29 @@ async function isFriend(userId: string): Promise<boolean> {
   return true;
 }
 
+// 今月の送信数（limit = 上限、null なら上限なし / used = 今月送った数（目安） / remaining = 残り、null なら上限なし）
+// 取れなかったときは null（送信は止めない）
+type Quota = { limit: number | null; used: number; remaining: number | null };
+async function getQuota(): Promise<Quota | null> {
+  try {
+    const h = { Authorization: `Bearer ${LINE_TOKEN}` };
+    const [q, c] = await Promise.all([
+      fetch("https://api.line.me/v2/bot/message/quota", { headers: h }),
+      fetch("https://api.line.me/v2/bot/message/quota/consumption", { headers: h }),
+    ]);
+    if (!q.ok || !c.ok) return null;
+    const { type, value } = await q.json();
+    const { totalUsage } = await c.json();
+    const used = Number(totalUsage) || 0;
+    const limit = type === "limited" ? Number(value) : null;
+    return { limit, used, remaining: limit === null ? null : Math.max(0, limit - used) };
+  } catch {
+    return null;
+  }
+}
+
+class QuotaError extends Error {}
+
 async function multicast(to: string[], text: string) {
   for (let i = 0; i < to.length; i += 500) {
     const res = await fetch("https://api.line.me/v2/bot/message/multicast", {
@@ -74,6 +101,11 @@ async function multicast(to: string[], text: string) {
       headers: { Authorization: `Bearer ${LINE_TOKEN}`, "Content-Type": "application/json" },
       body: JSON.stringify({ to: to.slice(i, i + 500), messages: [{ type: "text", text }] }),
     });
+    if (res.status === 429) {
+      const t = await res.text();
+      if (/monthly limit/i.test(t)) throw new QuotaError("今月のLINE送信数の上限に達したため送れませんでした。来月まで待つか、LINE Official Account Manager でプランを変更してください。");
+      throw new Error(`LINEの送信が混み合っています。少し時間をおいてから送り直してください（429）: ${t}`);
+    }
     if (!res.ok) throw new Error(`LINEの送信に失敗しました（${res.status}）: ${await res.text()}`);
   }
 }
@@ -89,10 +121,13 @@ Deno.serve(async (req) => {
     if (meErr || !me.user) return json({ error: "ログインが必要です" }, 401);
     const { data: caller } = await admin.from("profiles").select("role").eq("id", me.user.id).maybeSingle();
 
-    const body = await req.json().catch(() => ({}));
+    const raw = await req.json().catch(() => ({}));
+    // 見積もり: 中の本文で宛先を決め、送らずに通数を返す
+    const estimate = raw.kind === "estimate";
+    const body = estimate ? (raw.of ?? {}) : raw;
     const kind = body.kind as string;
-    if (!MANAGER_KINDS.includes(kind) && !STAFF_KINDS.includes(kind)) return json({ error: "kind が正しくありません" }, 400);
-    if (MANAGER_KINDS.includes(kind) && caller?.role !== "manager") return json({ error: "管理者だけが送信できます" }, 403);
+    if (estimate && !SEND_KINDS.includes(kind)) return json({ error: "見積もれない kind です" }, 400);
+    if (!MANAGER_KINDS.includes(kind) && !STAFF_KINDS.includes(kind)) return json({ error: "kind が正しくありません" }, 400);    if (MANAGER_KINDS.includes(kind) && caller?.role !== "manager") return json({ error: "管理者だけが送信できます" }, 403);
     if (STAFF_KINDS.includes(kind) && !["staff", "manager"].includes(caller?.role ?? "")) return json({ error: "スタッフ登録が必要です" }, 403);
 
     if (!LINE_TOKEN) return json({ error: "LINE_MESSAGING_TOKEN が設定されていません" }, 500);
@@ -233,7 +268,12 @@ Deno.serve(async (req) => {
     const now = new Date().toISOString();
     const friends: Target[] = [];
     const notFriend: Target[] = [];
-    for (const t of targets) (await isFriend(t.line_user_id) ? friends : notFriend).push(t);
+    // 10人ずつまとめて確認（プロフィール取得は送信数に数えない）
+    for (let i = 0; i < targets.length; i += 10) {
+      const chunk = targets.slice(i, i + 10);
+      const ok = await Promise.all(chunk.map((t) => isFriend(t.line_user_id)));
+      chunk.forEach((t, j) => (ok[j] ? friends : notFriend).push(t));
+    }
     const save = async (list: Target[], v: boolean) => {
       if (!list.length) return;
       const { error } = await admin.from("profiles").update({ line_friend: v, line_friend_checked_at: now }).in("id", list.map((t) => t.profile_id));
@@ -243,11 +283,20 @@ Deno.serve(async (req) => {
     await save(notFriend, false);
 
     const notFriendNames = notFriend.map((t) => t.name);
-    if (kind === "check") return json({ ok: true, checked: targets.length, friends: friends.length, not_friend: notFriendNames });
+    if (kind === "check") return json({ ok: true, checked: targets.length, friends: friends.length, not_friend: notFriendNames, quota: await getQuota() });
 
     // 同じLINEアカウントに2回送らないように重複を除く
     const to = [...new Set(friends.map((t) => t.line_user_id))];
-    if (to.length) await multicast(to, text);
+    if (estimate) return json({ ok: true, would_send: to.length, not_friend: notFriendNames, quota: await getQuota() });
+    if (to.length) {
+      // 残りが足りないと一部の人にだけ届くことがあるので、送る前に止める
+      const quota = await getQuota();
+      if (quota?.remaining != null && to.length > quota.remaining) {
+        return json({ error: `今月のLINE送信数が足りないため送りませんでした（この送信で ${to.length} 通必要・今月の残り ${quota.remaining} 通／上限 ${quota.limit} 通）。来月まで待つか、LINE Official Account Manager でプランを変更してください。`, quota }, 429);
+      }
+      try { await multicast(to, text); }
+      catch (e) { if (e instanceof QuotaError) return json({ error: e.message, quota }, 429); throw e; }
+    }
     if (announcementId) {
       const { error } = await admin.from("announcements").update({ notified_at: now }).eq("id", announcementId);
       if (error) return json({ error: "送信しましたが、送信日時の保存に失敗しました", detail: error.message }, 500);
