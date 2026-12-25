@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { WD, PARTS, PART_KEYS, LINE, RED, CLOSED_BG, OFFICE, CUSTOM, OFF_WISH, slotShort, slotStyle, shortHasStore, dayColor, covers } from "../lib/util.js";
+import { WD, PARTS, PART_KEYS, LINE, RED, CLOSED_BG, OFFICE, CUSTOM, OFF_WISH, slotShort, slotStyle, shortHasStore, dayColor, covers, canOffice } from "../lib/util.js";
 import { Btn } from "../ui.jsx";
 
 // 月全体のシフトを店舗ごとに印刷する（A4横・1店舗1ページ）
@@ -56,7 +56,9 @@ const THROUGH = slotStyle({ type: "parts", parts: ["lunch", "dinner"] });
 
 // スタッフが出した元の希望（管理者が枠を変えていたら desired に残っている元の枠。出勤・休みの決定は見ない）
 // 管理者が決めた行（assigned: 運営・社員の出勤予定を決めた・シフト変更で入れた）は希望ではないので外す
-const wishOf = (r) => (r && !r.assigned ? { ...r, ...(r.desired || {}), status: "pending" } : null);
+// 運営・社員は休み希望しか入れられない（代理入力も同じ）ので、休み以外の行は管理者が決めたもの
+//   → assigned の印がない古い行（0024 より前に決めた分）も外せる
+const wishOf = (r, s) => (r && !r.assigned && !(canOffice(s) && r.type !== "off") ? { ...r, ...(r.desired || {}), status: "pending" } : null);
 
 // original: シフト希望を「希望のみ」で印刷する（調整前の元の希望と、希望の人数）
 function PrintSheet({ D, days, mk, kind, original }) {
@@ -64,18 +66,21 @@ function PrintSheet({ D, days, mk, kind, original }) {
   const [y, m] = mk.split("-").map(Number);
   const rowOf = (s, k) => {
     const r = D.requests[s.id]?.[k];
-    if (r) return original ? wishOf(r) : wish || r.status === "approved" ? r : null;
-    return wish ? (original ? wishOf(D.sharedOf(s.id, k)) : D.sharedOf(s.id, k)) || null : null;
+    if (r) return original ? wishOf(r, s) : wish || r.status === "approved" ? r : null;
+    return wish ? (original ? wishOf(D.sharedOf(s.id, k), s) : D.sharedOf(s.id, k)) || null : null;
   };
   // 希望のみ: 枠ごとの希望の人数（この店舗の希望だけ。休み希望・研修中は数えない。画面の出勤人数と同じ数え方）
   const wishCount = (k, p) => D.staffInStore.filter((s) => {
-    const w = wishOf(D.requests[s.id]?.[k]);
+    const w = wishOf(D.requests[s.id]?.[k], s);
     return s.position !== "trainee" && w && w.type !== "off" && covers(w, p, D.windows);
   }).length;
-  const staff = D.staffInStore.filter((s) => days.some((d) => rowOf(s, d.k)));
+  // 出勤予定: 運営・社員で希望のない日（画面の「出勤予定」と同じ。定休日は除く）
+  //   希望のみでは、管理者が決めた出勤・休み（assigned）の日も、決める前の出勤予定として出す
+  const planned = (s, d) => wish && canOffice(s) && !D.isClosed(d) && !rowOf(s, d.k);
+  const staff = D.staffInStore.filter((s) => days.some((d) => rowOf(s, d.k) || planned(s, d)));
   const text = (s, d) => {
     const r = rowOf(s, d.k);
-    if (!r) return "";
+    if (!r) return planned(s, d) ? "予" : "";
     const own = r.store_id === D.store.id;
     const base = (own || shortHasStore(r) ? "" : `(${D.storeName(r.store_id).slice(0, 1)})`) + slotShort(r);
     if (!wish || original || r.type === "off") return base;
@@ -88,7 +93,7 @@ function PrintSheet({ D, days, mk, kind, original }) {
         <b style={{ fontSize: 14 }}>{D.store.name}　{y}年{m}月　{wish ? (original ? "シフト希望（希望のみ）" : "シフト希望") : "確定シフト"}</b>
         {!wish && !D.published && <span style={{ fontSize: 10 }}>（未公開）</span>}
         <span style={{ marginLeft: "auto", fontSize: 9 }}>
-          {wish && (original ? "(他) = 他店の希望　" : "× 休み　(他) = 他店の希望　")}
+          {wish && (original ? "(他) = 他店の希望　予 = 出勤予定（運営・社員）　" : "× 休み　(他) = 他店の希望　予 = 出勤予定（運営・社員）　")}
           <Chip s={PARTS.prep}>仕</Chip>=仕込み <Chip s={PARTS.lunch}>ラ</Chip>=ランチ <Chip s={PARTS.dinner}>デ</Chip>=ディナー <Chip s={THROUGH}>通</Chip>=通し <Chip s={OFFICE}>事通・事ラ・事デ</Chip>=事務（通し・ランチ・ディナー） 事ラ+デ=ランチ事務＋ディナー出勤 <Chip s={CUSTOM}>時間</Chip>=時間指定 <Chip s={OFF_WISH}>休</Chip>=休み希望　印刷 {now.getMonth() + 1}/{now.getDate()}
         </span>
       </div>
@@ -118,7 +123,7 @@ function PrintSheet({ D, days, mk, kind, original }) {
                 const other = r && r.store_id !== D.store.id, rejected = wish && !original && r?.status === "rejected";
                 const st = r && !other && !rejected ? slotStyle(r) : null;
                 return (
-                  <td key={d.k} style={{ ...cell, background: st ? st.bg : D.isClosed(d) ? CLOSED_BG : undefined, color: st ? st.fg : r ? "#777" : undefined, textDecoration: rejected ? "line-through" : undefined }}>
+                  <td key={d.k} style={{ ...cell, background: st ? st.bg : D.isClosed(d) ? CLOSED_BG : undefined, color: st ? st.fg : r || planned(s, d) ? "#777" : undefined, textDecoration: rejected ? "line-through" : undefined }}>
                     {text(s, d)}
                   </td>
                 );
