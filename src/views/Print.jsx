@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { WD, PARTS, PART_KEYS, LINE, RED, CLOSED_BG, OFFICE, CUSTOM, OFF_WISH, slotShort, slotStyle, shortHasStore, dayColor, covers, canOffice } from "../lib/util.js";
 import { Btn } from "../ui.jsx";
+import { parseRules, DEFAULT_EMP_SLOT } from "../lib/autoshift.js";
 
 // 月全体のシフトを店舗ごとに印刷する（A4横・1店舗1ページ）
 //   kind: "wish"（シフト希望。管理者用）／ "published"（確定シフト）
@@ -69,14 +70,19 @@ function PrintSheet({ D, days, mk, kind, original }) {
     if (r) return original ? wishOf(r, s) : wish || r.status === "approved" ? r : null;
     return wish ? (original ? wishOf(D.sharedOf(s.id, k), s) : D.sharedOf(s.id, k)) || null : null;
   };
-  // 希望のみ: 枠ごとの希望の人数（この店舗の希望だけ。休み希望・研修中は数えない。画面の出勤人数と同じ数え方）
-  const wishCount = (k, p) => D.staffInStore.filter((s) => {
-    const w = wishOf(D.requests[s.id]?.[k], s);
-    return s.position !== "trainee" && w && w.type !== "off" && covers(w, p, D.windows);
-  }).length;
   // 出勤予定: 運営・社員で希望のない日（画面の「出勤予定」と同じ。定休日は除く）
   //   希望のみでは、管理者が決めた出勤・休み（assigned）の日も、決める前の出勤予定として出す
   const planned = (s, d) => wish && canOffice(s) && !D.isClosed(d) && !rowOf(s, d.k);
+  // 出勤予定の枠（自動作成と同じ: 店舗の条件文の「社員は〜」「運営は〜」、なければ通し）
+  const rules = original ? parseRules(D.store.auto_rules || "", D.staffInStore).rules : null;
+  const plannedSlot = (s) => (s.position === "operation" ? rules.opSlot : rules.empSlot) || DEFAULT_EMP_SLOT;
+  // 希望のみ: 枠ごとの希望の人数（この店舗の希望と出勤予定。休み希望・研修中は数えない。画面の出勤人数と同じ数え方）
+  const wishCount = (d, p) => D.staffInStore.filter((s) => {
+    if (s.position === "trainee") return false;
+    const w = wishOf(D.requests[s.id]?.[d.k], s);
+    if (w) return w.type !== "off" && covers(w, p, D.windows);
+    return planned(s, d) && covers(plannedSlot(s), p, D.windows);
+  }).length;
   const staff = D.staffInStore.filter((s) => days.some((d) => rowOf(s, d.k) || planned(s, d)));
   const text = (s, d) => {
     const r = rowOf(s, d.k);
@@ -135,7 +141,7 @@ function PrintSheet({ D, days, mk, kind, original }) {
               <td style={{ ...cell, textAlign: "left", paddingLeft: 3, background: PARTS[p].bg, color: PARTS[p].fg }}>{PARTS[p].label}（{original ? "希望" : "出勤"}/基準）</td>
               {days.map((d) => {
                 if (D.isClosed(d)) return <td key={d.k} style={{ ...cell, background: CLOSED_BG }}>定休</td>;
-                const n = original ? wishCount(d.k, p) : D.counts[d.k][p].n, need = D.ruleFor(d)[p];
+                const n = original ? wishCount(d, p) : D.counts[d.k][p].n, need = D.ruleFor(d)[p];
                 return <td key={d.k} style={{ ...cell, background: "#f4f4f4", fontWeight: n < need ? "bold" : undefined, color: n < need ? RED : undefined }}>{need || n ? `${n}/${need}` : ""}</td>;
               })}
             </tr>
