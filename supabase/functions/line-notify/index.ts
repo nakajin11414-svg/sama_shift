@@ -127,7 +127,8 @@ Deno.serve(async (req) => {
     const body = estimate ? (raw.of ?? {}) : raw;
     const kind = body.kind as string;
     if (estimate && !SEND_KINDS.includes(kind)) return json({ error: "見積もれない kind です" }, 400);
-    if (!MANAGER_KINDS.includes(kind) && !STAFF_KINDS.includes(kind)) return json({ error: "kind が正しくありません" }, 400);    if (MANAGER_KINDS.includes(kind) && caller?.role !== "manager") return json({ error: "管理者だけが送信できます" }, 403);
+    if (!MANAGER_KINDS.includes(kind) && !STAFF_KINDS.includes(kind)) return json({ error: "kind が正しくありません" }, 400);
+    if (MANAGER_KINDS.includes(kind) && caller?.role !== "manager") return json({ error: "管理者だけが送信できます" }, 403);
     if (STAFF_KINDS.includes(kind) && !["staff", "manager"].includes(caller?.role ?? "")) return json({ error: "スタッフ登録が必要です" }, 403);
 
     if (!LINE_TOKEN) return json({ error: "LINE_MESSAGING_TOKEN が設定されていません" }, 500);

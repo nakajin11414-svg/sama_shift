@@ -55,7 +55,8 @@ const Chip = ({ s, children }) => <span style={{ background: s.bg, color: s.fg, 
 const THROUGH = slotStyle({ type: "parts", parts: ["lunch", "dinner"] });
 
 // スタッフが出した元の希望（管理者が枠を変えていたら desired に残っている元の枠。出勤・休みの決定は見ない）
-const wishOf = (r) => r && { ...r, ...(r.desired || {}), status: "pending" };
+// 管理者が決めた行（assigned: 運営・社員の出勤予定を決めた・シフト変更で入れた）は希望ではないので外す
+const wishOf = (r) => (r && !r.assigned ? { ...r, ...(r.desired || {}), status: "pending" } : null);
 
 // original: シフト希望を「希望のみ」で印刷する（調整前の元の希望と、希望の人数）
 function PrintSheet({ D, days, mk, kind, original }) {

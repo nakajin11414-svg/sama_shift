@@ -536,11 +536,11 @@ function StaffDayRow({ data, s, day, r }) {
       <Tag s={STATUS.pending}>出勤予定</Tag>
       <span className="ml-auto flex gap-1">
         <Btn small tone="primary" onClick={() => setEditing(!editing)}>出勤</Btn>
-        <Btn small tone="danger" onClick={() => api.upsertRequests(s.id, S.id, [day.k], "off", [], null, null, "pending")}>休み</Btn>
+        <Btn small tone="danger" onClick={() => api.upsertRequests(s.id, S.id, [day.k], "off", [], null, null, "pending", true)}>休み</Btn>
       </span>
       {editing && (
         <SlotEditor r={null} windows={data.windows} office onDone={() => setEditing(false)}
-          onSave={(slot) => api.upsertRequests(s.id, S.id, [day.k], slot.type, slot.parts, slot.start_time, slot.end_time, "approved")} />
+          onSave={(slot) => api.upsertRequests(s.id, S.id, [day.k], slot.type, slot.parts, slot.start_time, slot.end_time, "approved", true)} />
       )}
     </li>
   );

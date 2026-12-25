@@ -262,7 +262,8 @@ export async function confirmLine(message, bodies) {
 
 export const api = {
   // 希望
-  async upsertRequests(staffId, storeId, dates, type, parts, start, end, status) {
+  //   assigned: true = 管理者が決めた出勤・休み（運営・社員の出勤予定を決めたとき）。希望の入力は false
+  async upsertRequests(staffId, storeId, dates, type, parts, start, end, status, assigned = false) {
     const rows = dates.map((date) => ({
       staff_id: staffId, store_id: storeId, date, type,
       // 枠・事務はそのまま（事務は時間帯 office_* と一緒に出勤する枠を含む）
@@ -271,6 +272,7 @@ export const api = {
       start_time: type === "custom" ? start : null,
       end_time: type === "custom" ? end : null,
       desired: null, // 入れ直したら元の希望の記録は消す
+      assigned,
       ...(status ? { status } : {}),
     }));
     check(await supabase.from("requests").upsert(rows, { onConflict: "staff_id,date,store_id" }));
@@ -299,7 +301,7 @@ export const api = {
     if (assigns.length) {
       check(await supabase.from("requests").upsert(assigns.map(({ staffId, slot }) => ({
         staff_id: staffId, store_id: r.store_id, date: r.date, type: slot.type, parts: slot.parts || [],
-        start_time: slot.start_time, end_time: slot.end_time, desired: null, status: "approved",
+        start_time: slot.start_time, end_time: slot.end_time, desired: null, status: "approved", assigned: true,
       })), { onConflict: "staff_id,date,store_id" }));
     }
     // 元の人の個別の実働入力は出勤が変わるので消す
@@ -332,7 +334,7 @@ export const api = {
       res.push(await supabase.from("requests").update({ ...slotOf(c), store_id: c.store.id, status: "approved" }).eq("id", c.r.id).eq("status", c.r.status));
     }
     const rows = changes.filter((c) => c.kind === "empWork" || c.kind === "empOff").map((c) => ({
-      staff_id: c.staff.id, store_id: c.store.id, date: c.day.k, desired: null,
+      staff_id: c.staff.id, store_id: c.store.id, date: c.day.k, desired: null, assigned: true,
       ...(c.kind === "empWork" ? { type: c.slot.type, parts: c.slot.parts, start_time: null, end_time: null, status: "approved" }
                                : { type: "off", parts: [], start_time: null, end_time: null, status: "pending" }),
     }));
@@ -377,7 +379,7 @@ export const api = {
     } else {
       check(await supabase.from("requests").upsert({
         staff_id: c.staff_id, store_id: c.store_id, date: c.date, type: c.type, parts: c.parts,
-        start_time: c.start_time, end_time: c.end_time, desired: null,
+        start_time: c.start_time, end_time: c.end_time, desired: null, assigned: false,
         status: c.type === "off" ? "pending" : "approved", // 休み希望は出勤ではないので未定のまま
       }, { onConflict: "staff_id,date,store_id" }));
     }
